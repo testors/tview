@@ -425,6 +425,8 @@ void Reader::drawPages(wxGraphicsContext &gc, bool capturing) {
                 // are drawn, in one path: a zoomed-in page would otherwise have many thousands.
                 const Rect area = capturing ? rect : rect.intersected(view);
                 const double cell = FromDIP(10);
+                // Its own state for the clip: ResetClip() after PushState() fails on macOS.
+                gc.PushState();
                 gc.Clip(area.x, area.y, area.width, area.height);
                 gc.SetPen(*wxTRANSPARENT_PEN);
                 gc.SetBrush(wxBrush(wxColour(204, 204, 204)));
@@ -436,7 +438,7 @@ void Reader::drawPages(wxGraphicsContext &gc, bool capturing) {
                         dark.AddRectangle(rect.x + column * cell, rect.y + row * cell, cell, cell);
                 gc.SetBrush(wxBrush(wxColour(153, 153, 153)));
                 gc.FillPath(dark);
-                gc.ResetClip();
+                gc.PopState();
             }
             gc.Translate(rect.x + rect.width / 2, rect.y + rect.height / 2);
             gc.Rotate(turns * M_PI / 2);
