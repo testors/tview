@@ -1,4 +1,14 @@
-# TView
+<p align="center">
+  <img src="resources/icons/tview-256.png" width="128" height="128" alt="TView 아이콘">
+</p>
+
+<h1 align="center">TView</h1>
+
+<p align="center">macOS · Windows · Linux 이미지·만화 뷰어</p>
+
+<p align="center">
+  <img src="docs/screenshot.webp" width="800" alt="TView 화면: 폴더 속 풍경 그림을 창에 맞춰 보는 모습">
+</p>
 
 멀티플랫폼 이미지·만화 뷰어입니다. 폴더와 ZIP·CBZ, 7z·CB7, RAR·CBR 안의 그림을 파일명 숫자 순서로 넘겨 보고, 두 장 보기·만화 보기·웹툰 보기, GIF·APNG·WebP 애니메이션 재생, 사진 보관함, 되돌리기, 이미지 일괄 변환을 지원합니다.
 
@@ -15,6 +25,7 @@ macOS, Windows, Linux 판 모두 `src/`의 C++17·wxWidgets 코드 하나로 빌
 | `src/cpng/` | PNG 최적화 C 코드 (LodePNG, ExoQuant) |
 | `tests/` | 테스트 (`tview_tests`) |
 | `packaging/` | macOS 앱 번들, Windows 설치 파일, Linux AppImage·데스크톱 파일 |
+| `docs/` | README에 쓰는 스크린샷 |
 | `scripts/docker/` | 원격 Linux 서버에서 Linux 빌드·테스트와 Windows 교차 빌드를 하는 스크립트 |
 
 운영체제별 파일은 이름으로 구분합니다. `_mac.mm`은 macOS, `_win.cpp`는 Windows, `_linux.cpp`는 Linux에서만 빌드됩니다.
