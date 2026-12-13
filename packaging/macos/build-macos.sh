@@ -25,6 +25,8 @@ case "$arch" in
 esac
 version="$(sed -n 's/^project(TView VERSION \([0-9.]*\).*/\1/p' "$source_dir/CMakeLists.txt")"
 
+# vcpkg refuses a binary cache folder that does not exist yet.
+if [ -n "${VCPKG_DEFAULT_BINARY_CACHE:-}" ]; then mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"; fi
 "$vcpkg/vcpkg" install --triplet "$triplet" --overlay-triplets="$here/triplets" \
     wxwidgets libarchive libjpeg-turbo tiff libwebp lcms libraw zlib 'libheif[core,libde265,dav1d]'
 
