@@ -1,0 +1,102 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build pkg-config \
+            libwxgtk3.2-dev libarchive-dev libjpeg-turbo8-dev libtiff-dev libwebp-dev liblcms2-dev \
+            libheif-dev libheif-plugin-libde265 libheif-plugin-dav1d libraw-dev zlib1g-dev \
+            xvfb xauth xdg-utils desktop-file-utils shared-mime-info libglib2.0-bin librsvg2-common gir1.2-gtk-3.0
+
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build
+
+      # The GUI tests need a display.
+      - name: Test
+        working-directory: build
+        run: xvfb-run -a ./tview_tests
+
+      - name: AppImage
+        run: packaging/linux/build-appimage.sh build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TView-linux-x86_64
+          path: build/TView-*.AppImage
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-latest
+    env:
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\vcpkg-cache
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/cache@v4
+        with:
+          path: vcpkg-cache
+          key: vcpkg-${{ runner.os }}-${{ hashFiles('packaging/windows/build-windows.ps1') }}
+          restore-keys: vcpkg-${{ runner.os }}-
+
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+
+      # wxWidgets and the image libraries from vcpkg; libheif with decoders only (no GPL x265);
+      # Release build, tests, staging with the DLLs and the installer.
+      - name: Build, test and package
+        shell: pwsh
+        run: packaging/windows/build-windows.ps1 -Vcpkg $env:VCPKG_INSTALLATION_ROOT
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TView-windows-x64
+          path: build-windows/TView-*-Setup.exe
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: brew install ninja wxwidgets libarchive jpeg-turbo libtiff webp little-cms2 libheif libraw
+
+      # libarchive and jpeg-turbo are keg-only: CMake finds them through their opt prefixes.
+      - name: Configure
+        run: |
+          opt="$(brew --prefix)/opt"
+          prefixes="$opt/wxwidgets;$opt/libarchive;$opt/jpeg-turbo;$opt/libtiff;$opt/webp;$opt/little-cms2;$opt/libheif;$opt/libraw"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$prefixes"
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Test
+        working-directory: build
+        run: ./tview_tests
+
+      # A self-contained TView.app (Homebrew libraries copied into the bundle, signed ad hoc).
+      - name: Package
+        run: |
+          cmake --install build --prefix dist
+          ditto -c -k --keepParent dist/TView.app TView-macos.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TView-macos
+          path: TView-macos.zip
+          if-no-files-found: error

@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>local.tview.viewer</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <name>TView</name>
+  <summary>Image and comic archive viewer</summary>
+  <summary xml:lang="ko">이미지와 만화 압축 파일 뷰어</summary>
+  <description>
+    <p>
+      TView pages through the pictures of a folder in natural file name order and opens the images inside
+      ZIP/CBZ, 7z/CB7 and RAR/CBR archives directly. It offers two-page and webtoon layouts, animated GIF,
+      APNG and WebP playback, and batch conversion and resizing of images and folders.
+    </p>
+    <p xml:lang="ko">
+      TView는 폴더의 그림을 파일명 숫자 순서로 탐색하고 ZIP·CBZ, 7z·CB7, RAR·CBR 안의 그림도 바로 엽니다.
+      두 장 보기와 웹툰 연속 스크롤, GIF·APNG·애니메이션 WebP 재생, 이미지와 폴더의 일괄 변환과 리사이징을 지원합니다.
+    </p>
+  </description>
+  <launchable type="desktop-id">tview.desktop</launchable>
+  <provides>
+    <binary>tview</binary>
+  </provides>
+  <categories>
+    <category>Graphics</category>
+    <category>Viewer</category>
+  </categories>
+  <releases>
+    <release version="2.0.0" date="2026-12-12"/>
+  </releases>
+  <content_rating type="oars-1.1"/>
+</component>
