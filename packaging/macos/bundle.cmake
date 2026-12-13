@@ -1,6 +1,8 @@
 # Makes the installed TView.app self-contained, run by `cmake --install` (packaging/install.cmake):
-# copies the libraries it links outside macOS (Homebrew's wxWidgets, libarchive, libheif, …) into
-# Contents/Frameworks, points every reference at the copies and signs the bundle ad hoc.
+# copies the libraries it links outside macOS (wxWidgets, libarchive, libheif, … from Homebrew or
+# vcpkg) into Contents/Frameworks, points every reference at the copies and signs the bundle ad hoc.
+# References by absolute path (Homebrew) are rewritten; @rpath ones (vcpkg) stay and find the copies
+# through the app's run path. TVIEW_LIBRARY_DIRS, set by install.cmake, is where @rpath libraries are.
 #   cmake --install build --prefix dist      ->  dist/TView.app
 set(app "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/TView.app")
 set(exe "${app}/Contents/MacOS/TView")
@@ -14,6 +16,7 @@ file(GET_RUNTIME_DEPENDENCIES
     EXECUTABLES "${exe}"
     RESOLVED_DEPENDENCIES_VAR libraries
     UNRESOLVED_DEPENDENCIES_VAR missing
+    DIRECTORIES ${TVIEW_LIBRARY_DIRS}
     PRE_EXCLUDE_REGEXES "^/usr/lib/" "^/System/"
     POST_EXCLUDE_REGEXES "^/usr/lib/" "^/System/")
 if(missing)
@@ -34,6 +37,7 @@ foreach(library IN LISTS libraries)
     if(NOT name)
         get_filename_component(name "${real}" NAME)
     endif()
+    set("id_${name}" "${id}")
     foreach(alias "${library}" "${real}" "${id}")
         get_filename_component(alias "${alias}" NAME)
         set("alias_${alias}" "${name}")
@@ -65,7 +69,7 @@ foreach(binary IN LISTS binaries)
             continue()
         endif()
         set(reference "${CMAKE_MATCH_1}")
-        if(reference MATCHES "^(/usr/lib/|/System/|@executable_path/)")
+        if(reference MATCHES "^(/usr/lib/|/System/|@executable_path/|@rpath/)")
             continue()
         endif()
         get_filename_component(name "${reference}" NAME)
@@ -73,8 +77,8 @@ foreach(binary IN LISTS binaries)
             list(APPEND arguments -change "${reference}" "@executable_path/../Frameworks/${alias_${name}}")
         endif()
     endforeach()
-    if(NOT binary STREQUAL exe)
-        get_filename_component(name "${binary}" NAME)
+    get_filename_component(name "${binary}" NAME)
+    if(NOT binary STREQUAL exe AND NOT "${id_${name}}" MATCHES "^@rpath/")
         list(APPEND arguments -id "@executable_path/../Frameworks/${name}")
     endif()
     if(arguments)
@@ -88,13 +92,17 @@ foreach(name IN LISTS names)
 endforeach()
 execute_process(COMMAND codesign --force --sign - "${app}" OUTPUT_QUIET ERROR_QUIET COMMAND_ERROR_IS_FATAL ANY)
 
-# Nothing may still point outside the bundle and macOS.
+# Nothing may still point outside the bundle and macOS, and every @rpath library is in the bundle.
 foreach(binary IN LISTS binaries)
     execute_process(COMMAND otool -L "${binary}" OUTPUT_VARIABLE listing)
-    string(REGEX MATCHALL "\n[ \t]+/[^ \t]+" references "${listing}")
+    string(REGEX MATCHALL "\n[ \t]+[/@][^ \t]+" references "${listing}")
     foreach(reference IN LISTS references)
         string(STRIP "${reference}" reference)
-        if(NOT reference MATCHES "^(/usr/lib/|/System/)")
+        if(reference MATCHES "^@rpath/(.+)$")
+            if(NOT EXISTS "${frameworks}/${CMAKE_MATCH_1}")
+                message(FATAL_ERROR "TView: ${binary} links ${reference}, which is not in the bundle")
+            endif()
+        elseif(NOT reference MATCHES "^(/usr/lib/|/System/|@executable_path/)")
             message(FATAL_ERROR "TView: ${binary} still links ${reference}")
         endif()
     endforeach()

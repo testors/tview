@@ -14,6 +14,16 @@
 
 macOS, Windows, Linux 판 모두 `src/`의 C++17·wxWidgets 코드 하나로 빌드합니다.
 
+## 내려받기
+
+[Releases](https://github.com/testors/tview/releases)에서 운영체제에 맞는 파일을 받습니다. 코드 서명을 하지 않은 판이라 처음 실행할 때 운영체제가 경고합니다.
+
+| 운영체제 | 파일 | 설치와 첫 실행 |
+| --- | --- | --- |
+| macOS 13 이상 (Apple Silicon) | `TView-<버전>-macos-arm64.zip` | 압축을 풀어 `TView.app`을 응용 프로그램 폴더로 옮깁니다. 열리지 않으면 시스템 설정 → 개인정보 보호 및 보안에서 "그래도 열기"를 누릅니다. |
+| Windows 10 이상 (x64) | `TView-<버전>-Setup.exe` | "Windows의 PC 보호" 창이 뜨면 "추가 정보" → "실행"을 누릅니다. 관리자 권한 없이 사용자 계정에 설치됩니다. |
+| Linux (x86_64) | `TView-<버전>-x86_64.AppImage` | `chmod +x`로 실행 권한을 주고 실행합니다. Ubuntu 24.04 이후처럼 glibc 2.39 이상인 배포판에서 동작합니다. |
+
 ## 저장소 구성
 
 | 경로 | 내용 |
@@ -53,7 +63,14 @@ cmake --build build
 cmake --install build --prefix dist      # dist/TView.app: 필요한 라이브러리를 넣고 ad hoc 서명
 ```
 
-설정은 `~/Library/Preferences/TView Preferences`에 저장됩니다. Homebrew 라이브러리는 지금 맥의 macOS 버전용으로 빌드되어 있어, 이렇게 만든 번들은 그 버전 이상에서만 실행됩니다. macOS 13부터 지원하는 배포판을 만들려면 의존 라이브러리도 `MACOSX_DEPLOYMENT_TARGET=13.0`으로 빌드해야 합니다. Homebrew의 libheif는 GPL인 x265 인코더를 링크하므로, 배포용으로는 x265 없이 빌드한 libheif를 써야 합니다 (설치 단계가 경고합니다).
+설정은 `~/Library/Preferences/TView Preferences`에 저장됩니다. Homebrew 라이브러리는 지금 맥의 macOS 버전용으로 빌드되어 있어, 이렇게 만든 번들은 그 버전 이상에서만 실행됩니다. 또 Homebrew의 libheif는 x265 인코더를 링크합니다 (설치 단계가 경고합니다).
+
+배포판은 의존 라이브러리를 vcpkg로 macOS 13용으로 빌드하고, libheif에는 디코더(libde265, dav1d)만 넣습니다. 아래 스크립트가 라이브러리 설치, 빌드, 테스트, `build-macos/TView-<버전>-macos-<아키텍처>.zip` 생성을 한 번에 합니다. vcpkg의 meson은 Python 3.10 이상이 필요합니다.
+
+```sh
+git clone https://github.com/microsoft/vcpkg ~/vcpkg && ~/vcpkg/bootstrap-vcpkg.sh -disableMetrics
+packaging/macos/build-macos.sh ~/vcpkg
+```
 
 ### Linux
 
@@ -101,3 +118,18 @@ GitHub Actions 설정은 `.github/workflows/ci.yml`에 있습니다.
 | 파일 연결 | 앱 안에서 기본 앱 변경 | 등록 후 Windows 설정에서 선택 | 앱 안에서 기본 앱 변경 |
 | 휴지통 | Finder 휴지통 | 휴지통 (꺼져 있으면 바로 삭제) | freedesktop 휴지통 |
 | 지도 보기 | 지도 앱 (Apple 지도) | OpenStreetMap (브라우저) | OpenStreetMap (브라우저) |
+
+## 릴리스
+
+`CMakeLists.txt`의 `project(TView VERSION …)`를 올려 커밋한 뒤 같은 버전의 태그를 푸시하면, CI가 세 운영체제 판을 빌드·테스트하고 GitHub 릴리스를 만들어 파일을 올립니다. 태그와 버전이 다르면 릴리스를 만들지 않습니다.
+
+```sh
+git tag v2.0.2
+git push origin v2.0.2
+```
+
+## 라이선스
+
+TView는 GNU General Public License 3.0 이상(GPL-3.0-or-later)으로 배포합니다. 전문은 [`LICENSE`](LICENSE)에 있습니다.
+
+`src/cpng/vendor/`의 LodePNG와 ExoQuant 고지는 [`resources/ThirdPartyNotices.txt`](resources/ThirdPartyNotices.txt)에 있습니다. 배포판에 함께 들어가는 라이브러리의 라이선스는 패키지 안에 있습니다. macOS는 `TView.app/Contents/Resources/licenses`, Windows는 설치 폴더의 `licenses`, Linux AppImage는 `usr/share/doc` 아래입니다.

@@ -1,5 +1,7 @@
 name: CI
 
+# Every push builds and tests the three packages. A pushed tag v<version> (the version in
+# CMakeLists.txt) also publishes them as a GitHub release.
 on:
   push:
   pull_request:
@@ -46,11 +48,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/cache@v4
+      # The vcpkg binary cache is saved after every run, failed ones included, so that libraries are
+      # built once rather than on each run.
+      - uses: actions/cache/restore@v4
         with:
           path: vcpkg-cache
-          key: vcpkg-${{ runner.os }}-${{ hashFiles('packaging/windows/build-windows.ps1') }}
-          restore-keys: vcpkg-${{ runner.os }}-
+          key: vcpkg-${{ runner.os }}-${{ hashFiles('packaging/windows/build-windows.ps1') }}-${{ github.run_id }}
+          restore-keys: |
+            vcpkg-${{ runner.os }}-${{ hashFiles('packaging/windows/build-windows.ps1') }}-
+            vcpkg-${{ runner.os }}-
 
       - name: Install Inno Setup
         run: choco install innosetup --no-progress -y
@@ -61,6 +67,12 @@ jobs:
         shell: pwsh
         run: packaging/windows/build-windows.ps1 -Vcpkg $env:VCPKG_INSTALLATION_ROOT
 
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: vcpkg-cache
+          key: vcpkg-${{ runner.os }}-${{ hashFiles('packaging/windows/build-windows.ps1') }}-${{ github.run_id }}
+
       - uses: actions/upload-artifact@v4
         with:
           name: TView-windows-x64
@@ -69,34 +81,72 @@ jobs:
 
   macos:
     runs-on: macos-latest
+    env:
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/vcpkg-cache
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install dependencies
-        run: brew install ninja wxwidgets libarchive jpeg-turbo libtiff webp little-cms2 libheif libraw
+      - uses: actions/cache/restore@v4
+        with:
+          path: vcpkg-cache
+          key: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packaging/macos/build-macos.sh', 'packaging/macos/triplets/*') }}-${{ github.run_id }}
+          restore-keys: |
+            vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packaging/macos/build-macos.sh', 'packaging/macos/triplets/*') }}-
+            vcpkg-${{ runner.os }}-${{ runner.arch }}-
 
-      # libarchive and jpeg-turbo are keg-only: CMake finds them through their opt prefixes.
-      - name: Configure
+      # meson, which builds dav1d, needs Python 3.10 or later.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install vcpkg and Ninja
         run: |
-          opt="$(brew --prefix)/opt"
-          prefixes="$opt/wxwidgets;$opt/libarchive;$opt/jpeg-turbo;$opt/libtiff;$opt/webp;$opt/little-cms2;$opt/libheif;$opt/libraw"
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$prefixes"
+          brew install ninja
+          git clone --depth 1 https://github.com/microsoft/vcpkg.git "$RUNNER_TEMP/vcpkg"
+          "$RUNNER_TEMP/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
 
-      - name: Build
-        run: cmake --build build
+      # The libraries from vcpkg for macOS 13 and later (libheif without the GPL x265 encoder), Release
+      # build, tests, and TView.app with its libraries, signed ad hoc, in a zip.
+      - name: Build, test and package
+        run: packaging/macos/build-macos.sh "$RUNNER_TEMP/vcpkg"
 
-      - name: Test
-        working-directory: build
-        run: ./tview_tests
-
-      # A self-contained TView.app (Homebrew libraries copied into the bundle, signed ad hoc).
-      - name: Package
-        run: |
-          cmake --install build --prefix dist
-          ditto -c -k --keepParent dist/TView.app TView-macos.zip
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: vcpkg-cache
+          key: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packaging/macos/build-macos.sh', 'packaging/macos/triplets/*') }}-${{ github.run_id }}
 
       - uses: actions/upload-artifact@v4
         with:
-          name: TView-macos
-          path: TView-macos.zip
+          name: TView-macos-arm64
+          path: build-macos/TView-*-macos-*.zip
           if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the tag against the version
+        run: |
+          version="$(sed -n 's/^project(TView VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)"
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in CMakeLists.txt"
+            exit 1
+          fi
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages
+          merge-multiple: true
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -l packages
+          gh release create "$GITHUB_REF_NAME" packages/* --title "TView ${GITHUB_REF_NAME#v}" --generate-notes

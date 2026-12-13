@@ -94,7 +94,8 @@ void ViewerFrame::about() {
     wxAboutDialogInfo info;
     info.SetName("TView");
     info.SetVersion(TVIEW_VERSION);
-    info.SetDescription(K("반디뷰의 기본 조작에 익숙한 사용자를 위한 이미지 뷰어입니다.\n") + wxVERSION_STRING + " · libarchive");
+    info.SetDescription(K("반디뷰의 기본 조작에 익숙한 사용자를 위한 이미지 뷰어입니다.\n") + wxVERSION_STRING + " · libarchive\n" +
+                        K("GNU GPL 3.0 이상으로 배포하는 자유 소프트웨어입니다."));
     info.SetIcon(GetIcon());
     wxAboutBox(info, this);
 }

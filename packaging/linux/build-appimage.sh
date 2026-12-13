@@ -57,6 +57,24 @@ if compgen -G "$appdir/usr/lib/libx265*" > /dev/null; then
     exit 1
 fi
 
+# The licenses of the bundled libraries: the copyright file of each library's Debian package, under
+# usr/share/doc as the system keeps them.
+if command -v dpkg > /dev/null; then
+    licenses=0
+    while IFS= read -r library; do
+        package="$(dpkg -S "*/$(basename "$library")" 2>/dev/null | head -n 1 | cut -d: -f1 || true)"
+        copyright="/usr/share/doc/$package/copyright"
+        if [ -n "$package" ] && [ -f "$copyright" ] && [ ! -f "$appdir$copyright" ]; then
+            mkdir -p "$appdir/usr/share/doc/$package"
+            cp -L "$copyright" "$appdir$copyright"
+            licenses=$((licenses + 1))
+        fi
+    done < <(find "$appdir/usr/lib" -name '*.so*' \( -type f -o -type l \))
+    echo "Copied the licenses of $licenses library packages"
+else
+    echo "warning: no dpkg, so the licenses of the bundled libraries are missing" >&2
+fi
+
 cd "$build_dir"
 LDAI_OUTPUT="TView-$version-$arch.AppImage" OUTPUT="TView-$version-$arch.AppImage" LDAI_NO_APPSTREAM=1 NO_APPSTREAM=1 \
     linuxdeploy-"$arch".AppImage --appdir "$appdir" --output appimage
