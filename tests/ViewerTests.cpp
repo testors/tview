@@ -214,6 +214,40 @@ TEST(Viewer, fitWidthAndZoomKeepThePointedPixel) {
     resetViewSettings();
 }
 
+TEST(Viewer, transparencyShowsTheCheckerboardUnlessTurnedOff) {
+    const wxString dir = Test::tempDir();
+    write(dir, "clear.png", pngOf(solid(200, 200, wxColour(255, 0, 0, 0), true)));
+    // Exact pixels of each color in the view as drawn.
+    const auto count = [](const wxImage &image, unsigned char level) {
+        int n = 0;
+        const unsigned char *rgb = image.GetData();
+        for (int i = 0; i < image.GetWidth() * image.GetHeight(); ++i, rgb += 3) n += rgb[0] == level && rgb[1] == level && rgb[2] == level;
+        return n;
+    };
+    {
+        Store::setFlag("checkerboard", true);
+        ReaderWindow view;
+        CHECK_EQ(view.reader->backgroundStyle(), 2);
+        view.reader->setAlbum(Album::open({dir}));
+        REQUIRE(view.idle());
+        const wxImage image = view.reader->viewImage();
+        REQUIRE(image.IsOk());
+        CHECK(count(image, 204) > 0);
+        CHECK(count(image, 153) > 0);
+        CHECK_EQ(count(image, 32), 0);
+        // ⌥T still changes it for this view: the dark view background shows through.
+        view.reader->setBackgroundStyle(0);
+        const wxImage plain = view.reader->viewImage();
+        CHECK_EQ(count(plain, 32), plain.GetWidth() * plain.GetHeight());
+    }
+    Store::setFlag("checkerboard", false);
+    {
+        ReaderWindow view;
+        CHECK_EQ(view.reader->backgroundStyle(), 0);
+    }
+    Store::setFlag("checkerboard", true);
+}
+
 TEST(Viewer, escapeAndXCloseOnlyTheirWindow) {
     Viewer first, second;
     bool firstClosed = false, secondClosed = false;

@@ -46,6 +46,9 @@ public:
     void setAlbum(const AlbumPtr &next, bool preserving = false);
     const ImageEffects &effects() const { return effects_; }
     void setEffects(const ImageEffects &effects);
+    // Behind transparent pixels: 0 the view's dark background, 1 white, 2 a gray checkerboard.
+    // A view starts with the checkerboard unless the preference turns it off.
+    static bool checkerboardPreferred();
     int backgroundStyle() const { return backgroundStyle_; }
     void setBackgroundStyle(int style);
     void setBusy(bool busy);

@@ -106,12 +106,14 @@ void ViewerFrame::preferences() {
     auto *stretch = new wxCheckBox(&dialog, wxID_ANY, K("작은 이미지도 창에 맞춰 확대"));
     auto *cover = new wxCheckBox(&dialog, wxID_ANY, K("두 장 보기에서 첫 장을 표지로 표시"));
     auto *animation = new wxCheckBox(&dialog, wxID_ANY, K("애니메이션 자동 재생"));
+    auto *checkerboard = new wxCheckBox(&dialog, wxID_ANY, K("투명한 부분을 체크무늬로 표시"));
     auto *resumeBox = new wxCheckBox(&dialog, wxID_ANY, K("압축 파일·폴더는 마지막으로 보던 이미지부터 열기"));
     stretch->SetValue(reader_->model().stretch());
     cover->SetValue(reader_->model().cover());
     animation->SetValue(Playback::autoplay());
+    checkerboard->SetValue(Reader::checkerboardPreferred());
     resumeBox->SetValue(ReadingPositions::enabled());
-    for (wxCheckBox *box : {stretch, cover, animation, resumeBox}) sizer->Add(box, 0, wxLEFT | wxRIGHT | wxTOP, gap * 2);
+    for (wxCheckBox *box : {stretch, cover, animation, checkerboard, resumeBox}) sizer->Add(box, 0, wxLEFT | wxRIGHT | wxTOP, gap * 2);
     wxCheckBox *shellMenu = nullptr;
     if (ShellIntegration::supported()) {
         shellMenu = new wxCheckBox(&dialog, wxID_ANY, ShellIntegration::description());
@@ -148,6 +150,10 @@ void ViewerFrame::preferences() {
     if (Playback::autoplay() != animation->GetValue()) {
         Store::setFlag("autoPlay", animation->GetValue());
         reader_->applyAutoplay(animation->GetValue());
+    }
+    if (Reader::checkerboardPreferred() != checkerboard->GetValue()) {
+        Store::setFlag("checkerboard", checkerboard->GetValue());
+        reader_->setBackgroundStyle(checkerboard->GetValue() ? 2 : 0);
     }
     Store::setFlag("resumePosition", resumeBox->GetValue());
     if (shellMenu && shellMenu->GetValue() != ShellIntegration::isInstalled()) {

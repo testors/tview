@@ -35,6 +35,7 @@ private:
 Reader::Reader(wxWindow *parent) : wxWindow(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxFULL_REPAINT_ON_RESIZE | wxWANTS_CHARS) {
     SetBackgroundStyle(wxBG_STYLE_PAINT);
     SetBackgroundColour(background);
+    backgroundStyle_ = checkerboardPreferred() ? 2 : 0;
     SetDropTarget(new FileDrop(this));
     EnableTouchEvents(wxTOUCH_ZOOM_GESTURE);
     playback_.changed = [this] {
@@ -112,6 +113,8 @@ void Reader::setEffects(const ImageEffects &effects) {
     clearFilters();
     Refresh(false);
 }
+
+bool Reader::checkerboardPreferred() { return Store::flag("checkerboard", true); }
 
 void Reader::setBackgroundStyle(int style) {
     backgroundStyle_ = style;
@@ -417,16 +420,22 @@ void Reader::drawPages(wxGraphicsContext &gc, bool capturing) {
                 gc.SetBrush(*wxWHITE_BRUSH);
                 gc.SetPen(*wxTRANSPARENT_PEN);
                 gc.DrawRectangle(rect.x, rect.y, rect.width, rect.height);
-            } else if (backgroundStyle_ == 2) {
-                // A checkerboard behind transparent pixels.
-                gc.Clip(rect.x, rect.y, rect.width, rect.height);
+            } else if (backgroundStyle_ == 2 && displayed.HasAlpha()) {
+                // A checkerboard behind transparent pixels, fixed to the page. Only the cells in view
+                // are drawn, in one path: a zoomed-in page would otherwise have many thousands.
+                const Rect area = capturing ? rect : rect.intersected(view);
+                const double cell = FromDIP(10);
+                gc.Clip(area.x, area.y, area.width, area.height);
                 gc.SetPen(*wxTRANSPARENT_PEN);
                 gc.SetBrush(wxBrush(wxColour(204, 204, 204)));
-                gc.DrawRectangle(rect.x, rect.y, rect.width, rect.height);
+                gc.DrawRectangle(area.x, area.y, area.width, area.height);
+                wxGraphicsPath dark = gc.CreatePath();
+                const int firstRow = int((area.y - rect.y) / cell), firstColumn = int((area.x - rect.x) / cell);
+                for (int row = firstRow; rect.y + row * cell < area.bottom(); ++row)
+                    for (int column = firstColumn + (firstColumn + row) % 2; rect.x + column * cell < area.right(); column += 2)
+                        dark.AddRectangle(rect.x + column * cell, rect.y + row * cell, cell, cell);
                 gc.SetBrush(wxBrush(wxColour(153, 153, 153)));
-                const double cell = FromDIP(10);
-                for (double y = rect.y; y < rect.bottom(); y += cell)
-                    for (double x = rect.x + (int((y - rect.y) / cell) % 2) * cell; x < rect.right(); x += 2 * cell) gc.DrawRectangle(x, y, cell, cell);
+                gc.FillPath(dark);
                 gc.ResetClip();
             }
             gc.Translate(rect.x + rect.width / 2, rect.y + rect.height / 2);
