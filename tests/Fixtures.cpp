@@ -54,6 +54,9 @@ wxString writeImage(const wxString &folder, const wxString &name, int width, int
 void writeZip(const wxString &path, const std::vector<std::pair<wxString, Data>> &entries) {
     archive *a = archive_write_new();
     archive_write_set_format_zip(a);
+    // UTF-8 names with the UTF-8 flag. Otherwise libarchive on Windows converts names to the OEM code
+    // page and drops entries it cannot convert, such as Hangul on an English system.
+    archive_write_set_format_option(a, "zip", "hdrcharset", "UTF-8");
 #ifdef __WINDOWS__
     archive_write_open_filename_w(a, path.wc_str());
 #else

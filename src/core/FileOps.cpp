@@ -47,9 +47,10 @@ wxString systemReason(int code) { return wxString(std::strerror(code), wxConvLoc
 
 bool exists(const wxString &path) { return wxFileName::Exists(path, wxFILE_EXISTS_ANY | wxFILE_EXISTS_NO_FOLLOW); }
 
-// The same file under a name that differs only in case, on a case-insensitive volume.
+// The same file under a name that differs only in case, on a case-insensitive volume. The paths are
+// cleaned first: on Windows the same path may be written with '/' or '\'.
 bool sameFile(const wxString &a, const wxString &b) {
-    if (a.CmpNoCase(b) != 0 || !exists(a) || !exists(b)) return false;
+    if (Text::cleanPath(a).CmpNoCase(Text::cleanPath(b)) != 0 || !exists(a) || !exists(b)) return false;
 #ifdef __WINDOWS__
     return true;
 #else

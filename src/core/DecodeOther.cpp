@@ -61,6 +61,13 @@ std::optional<PnmHeader> pnmParse(const Bytes &bytes) {
     if (reader.pos >= bytes.size() || !isSpace(p[reader.pos])) return std::nullopt;
     h.data = reader.pos + 1;
     if (tooLarge(h.width, h.height)) return std::nullopt;
+    // Headers written as text on Windows end in CR LF (wxImage's PNM handler does this). Like wxImage's
+    // reader, the LF belongs to the header, unless without it the data would be one byte short.
+    if (h.type >= 4 && p[reader.pos] == '\r' && h.data < bytes.size() && p[h.data] == '\n') {
+        const uint64_t samples = uint64_t(h.width) * h.height * (h.type == 6 ? 3 : 1) * (h.maxValue > 255 ? 2 : 1);
+        const uint64_t needed = h.type == 4 ? (uint64_t(h.width) + 7) / 8 * h.height : samples;
+        if (bytes.size() - h.data - 1 >= needed) ++h.data;
+    }
     return h;
 }
 

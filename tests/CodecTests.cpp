@@ -884,7 +884,10 @@ TEST(Codec, wxHandlerAndPnmFormats) {
         REQUIRE(image.IsOk());
         CHECK_EQ(image.GetWidth(), 7);
         // XPM quantizes colors; the others keep them.
-        CHECK(near(pixel(image, 6, 4), source.GetRed(6, 4), source.GetGreen(6, 4), 90, 255, c.type == wxBITMAP_TYPE_XPM ? 40 : 1));
+        const Rgba corner = pixel(image, 6, 4);
+        if (!near(corner, source.GetRed(6, 4), source.GetGreen(6, 4), 90, 255, c.type == wxBITMAP_TYPE_XPM ? 40 : 1))
+            Test::fail(__FILE__, __LINE__, wxString::Format("%s pixel (6, 4) is %d,%d,%d,%d, not %d,%d,90,255", c.format, corner.r, corner.g,
+                                                            corner.b, corner.a, source.GetRed(6, 4), source.GetGreen(6, 4)).utf8_string());
     }
 
     // Icons: the largest image is picked.
@@ -915,6 +918,13 @@ TEST(Codec, wxHandlerAndPnmFormats) {
     const wxImage deep = Codec::decode(bytesOf(p5), Codec::DecodeOptions());
     REQUIRE(deep.IsOk());
     CHECK(near(pixel(deep, 0, 0), 128, 128, 128, 255, 1));
+    // A CR LF header (as wxImage writes on Windows), and a CR alone before data that starts with LF.
+    for (const Data &rgb : {Data{'P', '6', '\r', '\n', '1', ' ', '1', '\r', '\n', '2', '5', '5', '\r', '\n', 10, 20, 30},
+                            Data{'P', '6', '\r', '1', ' ', '1', '\r', '2', '5', '5', '\r', 10, 20, 30}}) {
+        const wxImage image = Codec::decode(bytesOf(rgb), Codec::DecodeOptions());
+        REQUIRE(image.IsOk());
+        CHECK(near(pixel(image, 0, 0), 10, 20, 30, 255, 0));
+    }
     wxString error;
     CHECK(!Codec::decode(pnm("P6 4 4 255\nabc"), Codec::DecodeOptions(), &error).IsOk());
     CHECK(!error.empty());

@@ -355,10 +355,12 @@ std::vector<wxString> inputs(const std::vector<wxString> &selection, const wxStr
                 errors.push_back(line(folder, K("폴더를 읽을 수 없습니다.")));
                 continue;
             }
-            // Without wxDIR_HIDDEN, hidden files and folders are left out.
+            // Without wxDIR_HIDDEN, hidden files and folders are left out. On Windows that only means the
+            // hidden attribute, so dot names are skipped here as well, like the viewer does.
             wxString name;
             for (bool more = dir.GetFirst(&name, wxEmptyString, wxDIR_FILES | wxDIR_DIRS); more; more = dir.GetNext(&name)) {
                 Batch::checkCancel(cancel);
+                if (name.StartsWith(".")) continue;
                 const wxString child = Text::joinPath(folder, name);
                 // Links inside folders are not followed, so a scan never loops or leaves the selection.
                 if (isLink(child)) continue;
