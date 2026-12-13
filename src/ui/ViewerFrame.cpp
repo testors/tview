@@ -255,7 +255,7 @@ Overlay::State ViewerFrame::overlayState() {
         const wxString animation = player.count() > 1
                                        ? wxString::Format(K("프레임 %d / %d   %s"), player.index() + 1, player.count(), player.playing() ? K("재생") : K("정지"))
                                        : K("정지 이미지");
-        status += (status.empty() ? "" : wxString::FromUTF8("    ·    ")) + animation;
+        status += (status.empty() ? wxString() : wxString::FromUTF8("    ·    ")) + animation;
     }
     s.status = status;
     return s;
