@@ -227,6 +227,31 @@ void ViewerFrame::refresh() {
     } else if (GetTitle() != "TView") {
         SetTitle("TView");
     }
+    followImageSize();
+}
+
+bool ViewerFrame::windowFollowsImage() { return Store::flag("fitWindowToImage", false); }
+
+// BandiView's "이미지 크기에 맞춰 창 크기 조절". A webtoon strip has no single image to fit, and a
+// maximized or full-screen window keeps its size.
+void ViewerFrame::followImageSize() {
+    const AlbumPtr &album = reader_->album();
+    const ReaderModel &model = reader_->model();
+    if (!album) {
+        fittedPages_.clear();
+        return;
+    }
+    if (model.mode() == ViewMode::webtoon || !model.presentedSizesKnown()) return;
+    std::vector<Page> shown;
+    for (int page : model.presented()) {
+        if (page >= int(album->pages.size())) return;
+        shown.push_back(album->pages[size_t(page)]);
+    }
+    if (shown == fittedPages_ && model.turns() == fittedTurns_) return;
+    // Recorded before resizing: the resize lays out again and comes back here.
+    fittedPages_ = std::move(shown);
+    fittedTurns_ = model.turns();
+    if (windowFollowsImage() && !IsFullScreen() && !IsMaximized() && !IsIconized()) fitWindowToImage();
 }
 
 Overlay::State ViewerFrame::overlayState() {
@@ -380,7 +405,9 @@ void ViewerFrame::fitWindowToImage() {
     const int displayIndex = wxDisplay::GetFromWindow(this);
     const wxRect screen = wxDisplay(displayIndex == wxNOT_FOUND ? 0u : unsigned(displayIndex)).GetClientArea();
     const wxSize decoration = GetSize() - GetClientSize();
-    wxSize content(int(std::ceil(natural->first)), int(std::ceil(natural->second)) + reader_->overlay().topInset());
+    // Layout arithmetic can leave 320.0000001 for a 320-pixel image; that still needs 320.
+    const auto whole = [](double v) { return int(std::ceil(v - 0.001)); };
+    wxSize content(whole(natural->first), whole(natural->second) + reader_->overlay().topInset());
     content.IncTo(GetMinClientSize());
     content.DecTo(screen.GetSize() - decoration);
     wxRect target(GetPosition(), content + decoration);

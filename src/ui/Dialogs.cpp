@@ -105,16 +105,18 @@ void ViewerFrame::preferences() {
     auto *sizer = new wxBoxSizer(wxVERTICAL);
     const int gap = FromDIP(8);
     auto *stretch = new wxCheckBox(&dialog, wxID_ANY, K("작은 이미지도 창에 맞춰 확대"));
+    auto *followImage = new wxCheckBox(&dialog, wxID_ANY, K("이미지 크기에 맞춰 창 크기 조절"));
     auto *cover = new wxCheckBox(&dialog, wxID_ANY, K("두 장 보기에서 첫 장을 표지로 표시"));
     auto *animation = new wxCheckBox(&dialog, wxID_ANY, K("애니메이션 자동 재생"));
     auto *checkerboard = new wxCheckBox(&dialog, wxID_ANY, K("투명한 부분을 체크무늬로 표시"));
     auto *resumeBox = new wxCheckBox(&dialog, wxID_ANY, K("압축 파일·폴더는 마지막으로 보던 이미지부터 열기"));
     stretch->SetValue(reader_->model().stretch());
+    followImage->SetValue(windowFollowsImage());
     cover->SetValue(reader_->model().cover());
     animation->SetValue(Playback::autoplay());
     checkerboard->SetValue(Reader::checkerboardPreferred());
     resumeBox->SetValue(ReadingPositions::enabled());
-    for (wxCheckBox *box : {stretch, cover, animation, checkerboard, resumeBox}) sizer->Add(box, 0, wxLEFT | wxRIGHT | wxTOP, gap * 2);
+    for (wxCheckBox *box : {stretch, followImage, cover, animation, checkerboard, resumeBox}) sizer->Add(box, 0, wxLEFT | wxRIGHT | wxTOP, gap * 2);
     wxCheckBox *shellMenu = nullptr;
     if (ShellIntegration::supported()) {
         shellMenu = new wxCheckBox(&dialog, wxID_ANY, ShellIntegration::description());
@@ -148,6 +150,11 @@ void ViewerFrame::preferences() {
     if (dialog.ShowModal() != wxID_OK) return;
     if (reader_->model().stretch() != stretch->GetValue()) reader_->change([](ReaderModel &m) { m.toggleStretch(); });
     if (reader_->model().cover() != cover->GetValue()) reader_->change([](ReaderModel &m) { m.toggleCover(); });
+    if (windowFollowsImage() != followImage->GetValue()) {
+        Store::setFlag("fitWindowToImage", followImage->GetValue());
+        fittedPages_.clear(); // fit the image already shown
+        followImageSize();
+    }
     if (Playback::autoplay() != animation->GetValue()) {
         Store::setFlag("autoPlay", animation->GetValue());
         reader_->applyAutoplay(animation->GetValue());

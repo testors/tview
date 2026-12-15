@@ -29,6 +29,7 @@ void resetViewSettings() {
     Store::setNumber("viewMode", 9);
     Store::setFlag("cover", false);
     Store::setFlag("stretch", false);
+    Store::setFlag("fitWindowToImage", false);
 }
 
 // A reader in a small window, like the viewer's.
@@ -278,6 +279,42 @@ TEST(Viewer, openingContinuesFromTheLastPage) {
     viewer->open({path(dir, "1.png")});
     CHECK(Test::waitFor([&] { return !viewer->isOpening() && viewer.index() == 0; }));
     CHECK(viewer->GetTitle().Contains("1.png"));
+}
+
+TEST(Viewer, windowFollowsEachImageWhenTheOptionIsOn) {
+    const wxString dir = Test::tempDir();
+    writeImage(dir, "1.png", 320, 240);
+    writeImage(dir, "2.png", 300, 360);
+    Viewer viewer;
+    Store::setFlag("fitWindowToImage", true);
+    Reader *reader = viewer->reader();
+    // The client area becomes the image at 100% plus the pinned top bar.
+    const auto fitted = [&](int width, int height) {
+        const double backing = reader->GetContentScaleFactor();
+        const wxSize expected(int(std::ceil(width / backing)), int(std::ceil(height / backing)) + reader->overlay().topInset());
+        return Test::waitFor([&] { return reader->isIdle() && viewer->GetClientSize() == expected; });
+    };
+    const auto settle = [] { Test::waitFor([] { return false; }, 300); };
+    viewer->open({dir});
+    CHECK(fitted(320, 240));
+    viewer->perform(Action::next);
+    CHECK(fitted(300, 360));
+    // A size set by hand lasts until the image changes, through zooming and layout.
+    viewer->SetClientSize(500, 400);
+    REQUIRE(Test::waitFor([&] { return viewer->GetClientSize() == wxSize(500, 400); }));
+    viewer->perform(Action::zoomIn);
+    settle();
+    CHECK(viewer->GetClientSize() == wxSize(500, 400));
+    viewer->perform(Action::prev);
+    CHECK(fitted(320, 240));
+    // Off, the window keeps its size.
+    Store::setFlag("fitWindowToImage", false);
+    viewer->SetClientSize(500, 400);
+    REQUIRE(Test::waitFor([&] { return viewer->GetClientSize() == wxSize(500, 400); }));
+    viewer->perform(Action::next);
+    REQUIRE(Test::waitFor([&] { return viewer.index() == 1 && reader->isIdle(); }));
+    settle();
+    CHECK(viewer->GetClientSize() == wxSize(500, 400));
 }
 
 TEST(Viewer, undoReturnsTrashedAndMovedFiles) {

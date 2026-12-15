@@ -70,6 +70,9 @@ public:
     DecodeSize decodeSize(int page, bool visible) const;
     // Size at 100% in view units: the current page or spread.
     std::optional<std::pair<double, double>> naturalDisplaySize() const;
+    // Whether the presented pages have their real sizes and the spread is decided, so that
+    // `naturalDisplaySize` stops changing as pages load.
+    bool presentedSizesKnown() const;
 
     // Page sizes (after orientation) and decode failures decide spreads and the webtoon strip.
     bool knowsSize(int page) const { return dimensions_.count(page) > 0; }

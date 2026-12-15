@@ -303,6 +303,13 @@ std::optional<std::pair<double, double>> ReaderModel::naturalDisplaySize() const
     return std::make_pair(all.width / zoom_, all.height / zoom_);
 }
 
+bool ReaderModel::presentedSizesKnown() const {
+    if (frames_.empty() || !spreadDecided(index_)) return false;
+    for (int page : presented())
+        if (!knowsSize(page)) return false;
+    return true;
+}
+
 // ---- Layout
 
 void ReaderModel::reflow(bool jump) {

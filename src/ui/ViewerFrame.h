@@ -93,6 +93,9 @@ private:
     void preferences();
     void gamma();
     void fitWindowToImage();
+    // With the preference on, fits the window to each newly shown image once its size is known.
+    void followImageSize();
+    static bool windowFollowsImage();
     void setBorderHidden(bool hidden);
     void setFloating(bool floating);
     Overlay::State overlayState();
@@ -141,5 +144,8 @@ private:
     wxString watchedFolder_;
     wxTimer rescanTimer_;
     bool wasMaximized_ = false, floating_ = false;
+    // The pages and rotation the window was last fitted to; a resize by hand lasts until they change.
+    std::vector<Page> fittedPages_;
+    int fittedTurns_ = 0;
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true); // for callbacks that outlive the window
 };
