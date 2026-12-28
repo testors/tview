@@ -752,7 +752,7 @@ void Reader::fillLayerOverlayState(Overlay::State &state) const {
     state.layersComposing = layerState_.composing;
     state.layersApproximate = state.layersModified && !layerState_.ignored.empty();
     wxString approxTip;
-    for (const wxString &item : layerState_.ignored) approxTip += (approxTip.empty() ? wxString() : ", ") + item;
+    for (const wxString &item : layerState_.ignored) approxTip += (approxTip.empty() ? wxString() : wxString(", ")) + item;
     state.layersApproxTip = approxTip;
 
     state.layerRows.clear();
@@ -787,7 +787,7 @@ void Reader::fillLayerOverlayState(Overlay::State &state) const {
         if (nonDefaultBlend) meta = Psd::blendModeName(l.blend);
         if (l.opacity < 255 || l.fill < 255) {
             const int pct = int(std::lround((l.opacity / 255.0) * (l.fill / 255.0) * 100.0));
-            meta += (meta.empty() ? wxString() : " ") + wxString::Format("%d%%", pct);
+            meta += (meta.empty() ? wxString() : wxString(" ")) + wxString::Format("%d%%", pct);
         }
         row.meta = meta;
 
