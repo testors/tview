@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0" CACHE STRING "Minimum macOS version")
-project(TView VERSION 2.0.2 DESCRIPTION "Image and comic viewer" LANGUAGES C CXX)
+project(TView VERSION 2.1.0 DESCRIPTION "Image and comic viewer" LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
