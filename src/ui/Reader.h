@@ -5,6 +5,7 @@
 #include "ReaderModel.h"
 #include "core/Album.h"
 #include "core/Effects.h"
+#include "core/Psd.h"
 #include "core/TaskQueue.h"
 
 #include <wx/graphics.h>
@@ -64,7 +65,23 @@ public:
     // Applies the autoplay preference to every visible animation.
     void applyAutoplay(bool enabled);
     void relayoutOverlay();
-    // For tests: whether decoding and header reading are idle.
+    // PSD layer controls for the current page.
+    bool hasLayers() const;
+    bool layersModified() const;
+    bool layerSync() const { return layerSync_; }
+    const std::shared_ptr<const Psd::Document> &layerDocument() const { return layerState_.doc; }
+    const std::vector<bool> &layerVisibility() const { return layerState_.visible; }
+    const std::vector<wxString> &layersIgnored() const { return layerState_.ignored; }
+    void ensureLayersLoaded();
+    void toggleLayer(int index, bool solo);
+    void setLayerVisible(int index, bool visible);
+    void toggleLayerGroup(int index);
+    void stepSoloLayer(int direction); // +1 next, -1 prev, INT_MAX last
+    void resetLayers();
+    void toggleLayerSync();
+    void fillLayerOverlayState(Overlay::State &state) const;
+    wxString layerInfoLine() const;
+    // For tests: whether decoding, header reading and layer compositing are idle.
     bool isIdle() const;
 
 private:
@@ -77,11 +94,33 @@ private:
         int page;
         DecodeSize resolution;
     };
+    struct LayerState {
+        AlbumPtr album;
+        int page = -1;
+        Page identity;
+        std::shared_ptr<const Psd::Document> doc;
+        std::shared_ptr<Psd::LayerCache> cache;
+        std::vector<bool> visible;
+        std::vector<bool> groupOpen;
+        std::optional<std::vector<bool>> preSolo;
+        int soloLayer = -1;
+        bool soloFromStep = false;
+        int pendingSoloStep = 0;
+        wxImage compositedImage;
+        int compositedLimit = 0;
+        std::vector<wxString> ignored;
+        bool composing = false;
+        bool loading = false;
+    };
 
     void afterChange();
     void readHeaders();
     void requestVisible();
     void syncAnimations(const std::vector<int> &visible);
+    void syncLayers();
+    void clearLayerState();
+    void requestComposite();
+    void applySoloTarget(int target);
     void pump();
     void clearFilters();
     const Picture *pictureFor(int page) const;
@@ -130,9 +169,16 @@ private:
     std::chrono::steady_clock::time_point lastWheel_, lastSwipe_;
     double gestureStartZoom_ = 1;
 
+    // PSD layer state for the selected page, and cross-file visibility sync.
+    LayerState layerState_;
+    bool layerSync_ = false;
+    std::map<wxString, bool> syncOverrides_;
+
     // Background work; declared last so it stops before the state its jobs post back to.
     CancelToken headerCancel_;
+    CancelToken layerCancel_;
     TaskQueue filterQueue_{1};
     TaskQueue headerQueue_{1};
     TaskQueue decodeQueue_{1};
+    TaskQueue layerQueue_{1};
 };

@@ -558,3 +558,218 @@ TEST(Viewer, commandKeysPassTheMacMenuBar) {
     resetViewSettings();
 }
 #endif
+
+TEST(Viewer, psdLayersToggleSoloSyncAndRecomposite) {
+    auto argb = [](uint8_t a, uint8_t r, uint8_t g, uint8_t b) {
+        return uint32_t(a) << 24 | uint32_t(r) << 16 | uint32_t(g) << 8 | uint32_t(b);
+    };
+    auto solidLayer = [](const wxString &name, int w, int h, uint32_t color) {
+        PsdLayerSpec l;
+        l.name = name;
+        l.bounds = wxRect(0, 0, w, h);
+        l.pixels.assign(size_t(w) * size_t(h), color);
+        return l;
+    };
+    auto centerColor = [](const wxImage &img) {
+        const int x = img.GetWidth() / 2, y = img.GetHeight() / 2;
+        return wxColour(img.GetRed(x, y), img.GetGreen(x, y), img.GetBlue(x, y));
+    };
+
+    const wxString dir = Test::tempDir();
+
+    // 1.psd: saved composite is GREEN; layers are (top-to-bottom): Adjustment(curv), Dialogue(RED), Art(BLUE).
+    PsdDocSpec doc1;
+    doc1.width = 40;
+    doc1.height = 40;
+    doc1.mergedPixels.assign(40 * 40, argb(255, 0, 255, 0));
+    PsdLayerSpec adj;
+    adj.name = K("색조 보정");
+    adj.adjustmentKey = Psd::fourCC("curv");
+    doc1.layers = {solidLayer(K("원화"), 40, 40, argb(255, 0, 0, 255)),
+                   solidLayer(K("대사"), 40, 40, argb(255, 255, 0, 0)),
+                   adj};
+    write(dir, "1.psd", layeredPsd(doc1));
+
+    // 2.psd: saved composite is YELLOW; layers are (top-to-bottom): Dialogue(RED), Art(CYAN).
+    PsdDocSpec doc2;
+    doc2.width = 40;
+    doc2.height = 40;
+    doc2.mergedPixels.assign(40 * 40, argb(255, 255, 255, 0));
+    doc2.layers = {solidLayer(K("원화"), 40, 40, argb(255, 0, 255, 255)),
+                   solidLayer(K("대사"), 40, 40, argb(255, 255, 0, 0))};
+    write(dir, "2.psd", layeredPsd(doc2));
+
+    Viewer viewer;
+    Reader *reader = viewer->reader();
+    viewer->open({path(dir, "1.psd")});
+    REQUIRE(Test::waitFor([&] { return viewer.count() == 2 && reader->isIdle() && reader->currentPicture() != nullptr; }));
+
+    // Lazy loading: file state uses saved composite (GREEN) and does not parse layers yet.
+    CHECK(reader->hasLayers());
+    CHECK(!reader->layerDocument());
+    CHECK(!reader->layersModified());
+    const wxImage initialView = reader->viewImage();
+    REQUIRE(initialView.IsOk());
+    CHECK_EQ(centerColor(initialView), wxColour(0, 255, 0));
+
+    // Press L -> opens layer panel and parses layers; still shows saved composite until modified.
+    CHECK(viewer->key("L", false));
+    CHECK(reader->overlay().showLayers);
+    REQUIRE(Test::waitFor([&] { return reader->layerDocument() != nullptr && reader->isIdle(); }));
+    CHECK_EQ(reader->layerDocument()->layers.size(), size_t(3));
+    CHECK(!reader->layersModified());
+    CHECK_EQ(centerColor(reader->viewImage()), wxColour(0, 255, 0));
+
+    // Toggle off Dialogue (index 1) -> recomposites BLUE, and reports approximation due to visible adjustment layer!
+    reader->toggleLayer(1, false);
+    REQUIRE(Test::waitFor([&] { return reader->isIdle(); }));
+    CHECK(reader->layersModified());
+    CHECK(!reader->layersIgnored().empty());
+    CHECK_EQ(centerColor(reader->viewImage()), wxColour(0, 0, 255));
+
+    // Full-resolution load (used by copy / print / wallpaper) also returns the recomposited BLUE image.
+    bool gotOriginal = false;
+    wxColour originalCenter;
+    reader->loadOriginalPicture([&](std::optional<Picture> pic, wxString) {
+        if (pic && pic->image.IsOk()) originalCenter = centerColor(pic->image);
+        gotOriginal = true;
+    });
+    REQUIRE(Test::waitFor([&] { return gotOriginal; }));
+    CHECK_EQ(originalCenter, wxColour(0, 0, 255));
+
+    // Turn off the adjustment layer (index 0) -> approximation clears!
+    reader->toggleLayer(0, false);
+    REQUIRE(Test::waitFor([&] { return reader->isIdle(); }));
+    CHECK(reader->layersIgnored().empty());
+
+    // Alt+click solo Dialogue (index 1) -> shows RED; Alt+click again restores previous (BLUE).
+    reader->toggleLayer(1, true);
+    REQUIRE(Test::waitFor([&] { return reader->isIdle(); }));
+    CHECK_EQ(centerColor(reader->viewImage()), wxColour(255, 0, 0));
+    reader->toggleLayer(1, true);
+    REQUIRE(Test::waitFor([&] { return reader->isIdle(); }));
+    CHECK_EQ(centerColor(reader->viewImage()), wxColour(0, 0, 255));
+
+    // Reset with Shift+, -> returns to saved composite (GREEN).
+    CHECK(viewer->key("Shift+,", false));
+    REQUIRE(Test::waitFor([&] { return reader->isIdle() && !reader->layersModified(); }));
+    CHECK_EQ(centerColor(reader->viewImage()), wxColour(0, 255, 0));
+
+    // Keyboard solo stepping with . and , (skips adjustment layer).
+    CHECK(viewer->key(".", false));
+    REQUIRE(Test::waitFor([&] { return reader->isIdle(); }));
+    CHECK_EQ(centerColor(reader->viewImage()), wxColour(255, 0, 0)); // Dialogue
+    CHECK(viewer->key(".", false));
+    REQUIRE(Test::waitFor([&] { return reader->isIdle(); }));
+    CHECK_EQ(centerColor(reader->viewImage()), wxColour(0, 0, 255)); // Art
+    CHECK(viewer->key(",", false));
+    REQUIRE(Test::waitFor([&] { return reader->isIdle(); }));
+    CHECK_EQ(centerColor(reader->viewImage()), wxColour(255, 0, 0)); // Dialogue
+    CHECK(viewer->key(",", false));
+    REQUIRE(Test::waitFor([&] { return reader->isIdle() && !reader->layersModified(); }));
+    CHECK_EQ(centerColor(reader->viewImage()), wxColour(0, 255, 0)); // back to saved composite
+
+    // Cross-file sync: turn off Dialogue, enable sync, step to 2.psd -> Dialogue turns off there too (CYAN)!
+    reader->setLayerVisible(1, false);
+    REQUIRE(Test::waitFor([&] { return reader->isIdle(); }));
+    reader->toggleLayerSync();
+    CHECK(reader->layerSync());
+    viewer->perform(Action::next);
+    REQUIRE(Test::waitFor([&] { return viewer.index() == 1 && reader->layerDocument() != nullptr && reader->isIdle(); }));
+    CHECK(reader->layersModified());
+    CHECK_EQ(centerColor(reader->viewImage()), wxColour(0, 255, 255));
+
+    // Image menu includes the "레이어" submenu.
+    wxMenu menu;
+    MenuModel model(&menu);
+    viewer->buildMenu(MenuGroup::image, model);
+    std::vector<wxMenuItem *> items;
+    collect(&menu, items);
+    bool hasLayerSubmenu = false;
+    for (wxMenuItem *item : items)
+        if (item->GetItemLabelText() == K("레이어")) hasLayerSubmenu = true;
+    CHECK(hasLayerSubmenu);
+
+    // Webtoon mode disables layer panel.
+    viewer->perform(Action::webtoon);
+    CHECK(!reader->hasLayers());
+    viewer->perform(Action::fit);
+    REQUIRE(Test::waitFor([&] { return reader->isIdle() && reader->hasLayers(); }));
+    resetViewSettings();
+}
+
+TEST(Viewer, overlayLayerPanelHandlesClicksDragFoldAndChipReset) {
+    Overlay overlay;
+    overlay.showLayers = true;
+    int toggledIdx = -1;
+    bool toggledAlt = false;
+    std::vector<std::pair<int, bool>> painted;
+    int foldedIdx = -1;
+    int resets = 0, syncToggles = 0;
+
+    Overlay::State st;
+    st.count = 1;
+    st.hasLayers = true;
+    st.layersModified = true;
+    st.layersApproximate = true;
+    st.layersApproxTip = K("레이어 효과 1개");
+    st.layersTotal = 3;
+    st.layersVisible = 2;
+    st.layerRows = {
+        {0, 0, K("캐릭터"), {}, K("캐릭터"), true, true, true, true, false, false, false, false},
+        {1, 1, K("선화"), K("곱하기 60%"), K("선화"), false, true, true, true, true, true, false, false},
+        {2, 1, K("배경"), {}, K("배경"), false, true, false, false, false, false, true, true},
+    };
+    overlay.state = [&] { return st; };
+    overlay.toggleLayer = [&](int i, bool alt) { toggledIdx = i; toggledAlt = alt; };
+    overlay.setLayerVisible = [&](int i, bool v) { painted.emplace_back(i, v); };
+    overlay.toggleLayerGroup = [&](int i) { foldedIdx = i; };
+    overlay.resetLayers = [&] { ++resets; };
+    overlay.toggleLayerSync = [&] { ++syncToggles; };
+
+    overlay.layout(wxSize(900, 600), [](int v) { return v; });
+    wxImage canvas(900, 600);
+    std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::Create(canvas));
+    REQUIRE(gc != nullptr);
+    overlay.paint(*gc, st);
+
+    // Panel sits on the right: panelW = 292, panelX = 900 - 292 - 12 = 596, panelTop = 39, headerH = 30, rowH = 26.
+    const int panelX = 596, listY = 39 + 30;
+    CHECK(overlay.covers(wxPoint(panelX + 10, listY + 10)));
+    // Eye drag from row 0 (visible -> false) down through row 1.
+    CHECK(overlay.mouseDown(wxPoint(panelX + 12, listY + 13), false));
+    CHECK(overlay.mouseMove(wxPoint(panelX + 12, listY + 26 + 13), true));
+    CHECK(overlay.mouseUp(wxPoint(panelX + 12, listY + 26 + 13)));
+    REQUIRE(painted.size() == size_t(2));
+    CHECK_EQ(painted[0].first, 0);
+    CHECK_EQ(painted[0].second, false);
+    CHECK_EQ(painted[1].first, 1);
+    CHECK_EQ(painted[1].second, false);
+
+    // Alt+click eye on row 1 -> solo.
+    CHECK(overlay.mouseDown(wxPoint(panelX + 12, listY + 26 + 13), true));
+    CHECK(overlay.mouseUp(wxPoint(panelX + 12, listY + 26 + 13)));
+    CHECK_EQ(toggledIdx, 1);
+    CHECK(toggledAlt);
+
+    // Disclosure triangle on row 0 (group at depth 0: x = panelX + 28).
+    CHECK(overlay.mouseDown(wxPoint(panelX + 34, listY + 13), false));
+    CHECK(overlay.mouseUp(wxPoint(panelX + 34, listY + 13)));
+    CHECK_EQ(foldedIdx, 0);
+
+    // Header sync button (rightmost in panel header) and reset button (to its left).
+    const int syncX = panelX + 292 - 28 + 10;
+    const int resetX = panelX + 292 - 28 - 58 + 20;
+    CHECK(overlay.mouseDown(wxPoint(syncX, 39 + 14), false));
+    CHECK(overlay.mouseUp(wxPoint(syncX, 39 + 14)));
+    CHECK_EQ(syncToggles, 1);
+
+    CHECK(overlay.mouseDown(wxPoint(resetX, 39 + 14), false));
+    CHECK(overlay.mouseUp(wxPoint(resetX, 39 + 14)));
+    CHECK_EQ(resets, 1);
+
+    // Status chip tooltip contains "무시됨: 레이어 효과 1개".
+    const wxString chipTip = overlay.tooltip(wxPoint(410, 600 - 98 + 17));
+    CHECK(chipTip.Contains(K("무시됨:")));
+    CHECK(chipTip.Contains(K("레이어 효과 1개")));
+}

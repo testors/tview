@@ -9,6 +9,7 @@
 #include <wx/dnd.h>
 #include <wx/rawbmp.h>
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <random>
 
@@ -50,6 +51,11 @@ Reader::Reader(wxWindow *parent) : wxWindow(parent, wxID_ANY, wxDefaultPosition,
         windowStart_ = wxGetTopLevelParent(this)->GetPosition();
     };
     overlay_.state = [this] { return overlayState ? overlayState() : Overlay::State(); };
+    overlay_.toggleLayer = [this](int layer, bool alt) { toggleLayer(layer, alt); };
+    overlay_.setLayerVisible = [this](int layer, bool visible) { setLayerVisible(layer, visible); };
+    overlay_.toggleLayerGroup = [this](int layer) { toggleLayerGroup(layer); };
+    overlay_.resetLayers = [this] { resetLayers(); };
+    overlay_.toggleLayerSync = [this] { toggleLayerSync(); };
     spinner_.SetOwner(this);
     Bind(wxEVT_TIMER, [this](wxTimerEvent &) { Refresh(false); }, spinner_.GetId());
     Bind(wxEVT_PAINT, &Reader::onPaint, this);
@@ -73,15 +79,20 @@ Reader::Reader(wxWindow *parent) : wxWindow(parent, wxID_ANY, wxDefaultPosition,
 Reader::~Reader() {
     // Jobs post back to this window; stop them before the state they refer to goes away.
     if (headerCancel_) *headerCancel_ = true;
+    if (layerCancel_) *layerCancel_ = true;
     for (auto &entry : filtering_) *entry.second = true;
     decodeQueue_.shutdown();
     headerQueue_.shutdown();
     filterQueue_.shutdown();
+    layerQueue_.shutdown();
 }
 
 double Reader::backing() const { return GetContentScaleFactor(); }
 
-bool Reader::isIdle() const { return !activeLoad_ && pending_.empty() && headerQueue_.idle() && decodeQueue_.idle(); }
+bool Reader::isIdle() const {
+    return !activeLoad_ && pending_.empty() && !layerState_.loading && !layerState_.composing && headerQueue_.idle() &&
+           decodeQueue_.idle() && layerQueue_.idle();
+}
 
 void Reader::setBusy(bool busy) {
     busy_ = busy;
@@ -164,7 +175,15 @@ void Reader::setAlbum(const AlbumPtr &next, bool preserving) {
         const Page &before = album_->pages[size_t(model_.index())], &after = next->pages[size_t(next->start)];
         samePage = before.file == after.file && before.entry == after.entry && before.name == after.name;
     }
-    if (!samePage) playback_.select(nullptr);
+    if (!samePage) {
+        playback_.select(nullptr);
+        clearLayerState();
+    } else if (layerState_.doc && next && next->start < int(next->pages.size()) && layerState_.identity == next->pages[size_t(next->start)]) {
+        layerState_.album = next;
+        layerState_.page = next->start;
+    } else {
+        clearLayerState();
+    }
     otherPlayers_.clear();
     clearFilters();
     drawn_.clear();
@@ -242,6 +261,7 @@ void Reader::requestVisible() {
         }
     }
     syncAnimations(visible);
+    syncLayers();
     pending_.clear();
     for (int page : wanted) pending_.push_back({page, model_.decodeSize(page, isVisible(page))});
     pump();
@@ -318,6 +338,7 @@ void Reader::pump() {
                 model_.setFailed(page);
             }
             syncAnimations(model_.visiblePages());
+            syncLayers();
             Refresh(false);
             if (onChange) onChange();
             pump();
@@ -336,6 +357,41 @@ void Reader::clearFilters() {
 void Reader::loadOriginalPicture(std::function<void(std::optional<Picture>, wxString)> completion) {
     const Picture *picture = currentPicture();
     if (!album_ || !picture) return;
+    if (model_.mode() != ViewMode::webtoon && layersModified() && layerState_.doc) {
+        const auto doc = layerState_.doc;
+        const int fullLimit = DecodeSize::original().longestEdge(doc->info.width, doc->info.height);
+        if (layerState_.compositedImage.IsOk() && layerState_.compositedLimit >= fullLimit) {
+            Picture result = *picture;
+            result.image = layerState_.compositedImage;
+            result.decodedLimit = layerState_.compositedLimit;
+            completion(result, {});
+            return;
+        }
+        AlbumPtr source = album_->independentReader();
+        const int page = model_.index();
+        const std::vector<bool> visible = layerState_.visible;
+        Picture base = *picture;
+        std::thread([source, page, doc, visible, fullLimit, base, completion] {
+            std::optional<Picture> result;
+            wxString error;
+            try {
+                const Bytes bytes = source->originalData(page);
+                const Psd::Composite comp = Psd::compose(bytes, *doc, visible, fullLimit);
+                if (comp.image.IsOk()) {
+                    Picture pic = base;
+                    pic.image = comp.image;
+                    pic.decodedLimit = fullLimit;
+                    result = std::move(pic);
+                } else {
+                    error = K("PSD 레이어를 합성할 수 없습니다.");
+                }
+            } catch (const TViewError &e) {
+                error = e.message;
+            }
+            wxTheApp->CallAfter([completion, result, error] { completion(result, error); });
+        }).detach();
+        return;
+    }
     if (picture->decodedLimit >= DecodeSize::original().longestEdge(picture->width, picture->height)) {
         completion(*picture, {});
         return;
@@ -352,6 +408,410 @@ void Reader::loadOriginalPicture(std::function<void(std::optional<Picture>, wxSt
         }
         wxTheApp->CallAfter([completion, result, error] { completion(result, error); });
     }).detach();
+}
+
+// ---- PSD layers
+
+bool Reader::hasLayers() const {
+    if (!album_ || model_.mode() == ViewMode::webtoon) return false;
+    if (layerState_.album == album_ && layerState_.page == model_.index() && layerState_.doc && !layerState_.doc->layers.empty()) return true;
+    const Picture *picture = currentPicture();
+    return picture && picture->hasLayers;
+}
+
+bool Reader::layersModified() const {
+    return layerState_.doc && !layerState_.visible.empty() && layerState_.visible != layerState_.doc->defaultVisibility();
+}
+
+void Reader::clearLayerState() {
+    if (layerCancel_) *layerCancel_ = true;
+    layerCancel_.reset();
+    layerQueue_.clear();
+    const int oldPage = layerState_.page;
+    const bool hadComposite = layerState_.compositedImage.IsOk();
+    layerState_ = LayerState{};
+    if (hadComposite && oldPage >= 0) {
+        drawn_.erase(oldPage);
+        reduced_.erase(oldPage);
+        rendered_.erase(oldPage);
+    }
+}
+
+void Reader::syncLayers() {
+    if (!album_ || model_.mode() == ViewMode::webtoon || model_.index() >= int(album_->pages.size())) {
+        if (layerState_.doc || layerState_.loading || layerState_.composing) clearLayerState();
+        return;
+    }
+    const int page = model_.index();
+    const Page &identity = album_->pages[size_t(page)];
+    if (layerState_.album != album_ || layerState_.page != page || layerState_.identity != identity) {
+        clearLayerState();
+    }
+    if (!hasLayers()) return;
+    if (!layerState_.doc && !layerState_.loading) {
+        if (overlay_.showLayers || (layerSync_ && !syncOverrides_.empty())) ensureLayersLoaded();
+        return;
+    }
+    if (layerState_.doc && layersModified() && !layerState_.composing) {
+        const int wanted = model_.decodeSize(page, true).longestEdge(layerState_.doc->info.width, layerState_.doc->info.height);
+        if (!layerState_.compositedImage.IsOk() || wanted > layerState_.compositedLimit) requestComposite();
+    }
+}
+
+void Reader::ensureLayersLoaded() {
+    if (!album_ || model_.mode() == ViewMode::webtoon || model_.index() >= int(album_->pages.size())) return;
+    const int page = model_.index();
+    const Page &identity = album_->pages[size_t(page)];
+    if (layerState_.album == album_ && layerState_.page == page && layerState_.identity == identity && (layerState_.doc || layerState_.loading))
+        return;
+    if (!hasLayers()) return;
+    clearLayerState();
+    layerState_.album = album_;
+    layerState_.page = page;
+    layerState_.identity = identity;
+    layerState_.loading = true;
+    CancelToken cancel = makeToken();
+    layerCancel_ = cancel;
+    AlbumPtr origin = album_;
+    AlbumPtr reader = album_->independentReader();
+    layerQueue_.post([this, origin, reader, page, identity, cancel] {
+        if (*cancel) return;
+        std::shared_ptr<const Psd::Document> doc;
+        try {
+            const Bytes bytes = reader->originalData(page);
+            if (*cancel) return;
+            if (auto parsed = Psd::parse(bytes); parsed && !parsed->layers.empty())
+                doc = std::make_shared<Psd::Document>(std::move(*parsed));
+        } catch (const TViewError &) {
+        }
+        CallAfter([this, origin, page, identity, cancel, doc] {
+            if (layerCancel_ != cancel || album_ != origin || model_.index() != page || model_.mode() == ViewMode::webtoon ||
+                page >= int(album_->pages.size()) || album_->pages[size_t(page)] != identity)
+                return;
+            layerState_.loading = false;
+            if (!doc) {
+                Refresh(false);
+                return;
+            }
+            layerState_.doc = doc;
+            layerState_.cache = std::make_shared<Psd::LayerCache>();
+            layerState_.visible = doc->defaultVisibility();
+            layerState_.groupOpen.resize(doc->layers.size(), true);
+            for (size_t i = 0; i < doc->layers.size(); ++i) layerState_.groupOpen[i] = doc->layers[i].initiallyOpen;
+            overlay_.resetLayerScroll();
+
+            if (layerSync_ && !syncOverrides_.empty()) {
+                const auto keys = doc->pathKeys();
+                for (size_t i = 0; i < keys.size(); ++i) {
+                    const auto it = syncOverrides_.find(keys[i]);
+                    if (it != syncOverrides_.end()) layerState_.visible[i] = it->second;
+                }
+            }
+            const int pendingStep = layerState_.pendingSoloStep;
+            layerState_.pendingSoloStep = 0;
+            if (pendingStep != 0) {
+                stepSoloLayer(pendingStep);
+                return;
+            }
+            if (layersModified()) requestComposite();
+            else {
+                Refresh(false);
+                if (onChange) onChange();
+            }
+        });
+    });
+}
+
+void Reader::requestComposite() {
+    if (!album_ || !layerState_.doc || model_.mode() == ViewMode::webtoon) return;
+    const int page = model_.index();
+    if (!layersModified()) {
+        if (layerCancel_) *layerCancel_ = true;
+        layerCancel_.reset();
+        layerState_.compositedImage = wxImage();
+        layerState_.compositedLimit = 0;
+        layerState_.ignored.clear();
+        layerState_.composing = false;
+        drawn_.erase(page);
+        reduced_.erase(page);
+        rendered_.erase(page);
+        Refresh(false);
+        if (onChange) onChange();
+        return;
+    }
+    if (layerCancel_) *layerCancel_ = true;
+    CancelToken cancel = makeToken();
+    layerCancel_ = cancel;
+    const auto doc = layerState_.doc;
+    const auto cache = layerState_.cache;
+    const std::vector<bool> visible = layerState_.visible;
+    const int wanted = model_.decodeSize(page, true).longestEdge(doc->info.width, doc->info.height);
+    layerState_.composing = true;
+    AlbumPtr origin = album_;
+    AlbumPtr reader = album_->independentReader();
+    layerQueue_.post([this, origin, reader, page, doc, cache, visible, wanted, cancel] {
+        if (*cancel) return;
+        Bytes bytes;
+        if (!cache || !cache->hasAllNeeded(*doc, visible, wanted)) {
+            try {
+                bytes = reader->originalData(page);
+            } catch (const TViewError &) {
+                CallAfter([this, cancel] {
+                    if (layerCancel_ == cancel) {
+                        layerState_.composing = false;
+                        Refresh(false);
+                    }
+                });
+                return;
+            }
+        }
+        if (*cancel) return;
+        Psd::Composite comp = Psd::compose(bytes, *doc, visible, wanted, cache.get(), cancel);
+        if (comp.cancelled || *cancel) return;
+        CallAfter([this, origin, page, wanted, cancel, comp = std::move(comp)] {
+            if (layerCancel_ != cancel || album_ != origin || model_.index() != page || model_.mode() == ViewMode::webtoon) return;
+            layerState_.composing = false;
+            if (comp.image.IsOk()) {
+                layerState_.compositedImage = comp.image;
+                layerState_.compositedLimit = wanted;
+                layerState_.ignored = comp.ignored;
+                drawn_.erase(page);
+                reduced_.erase(page);
+                rendered_.erase(page);
+            }
+            Refresh(false);
+            if (onChange) onChange();
+        });
+    });
+    Refresh(false);
+}
+
+void Reader::applySoloTarget(int target) {
+    if (!layerState_.doc || target < 0 || size_t(target) >= layerState_.doc->layers.size()) return;
+    const auto &layers = layerState_.doc->layers;
+    std::fill(layerState_.visible.begin(), layerState_.visible.end(), false);
+    auto enableChain = [&](int idx) {
+        for (int p = idx; p >= 0 && size_t(p) < layers.size(); p = layers[size_t(p)].parent) layerState_.visible[size_t(p)] = true;
+    };
+    enableChain(target);
+    // If soloing a clipped layer, keep its clipping base visible so the clipped layer is not masked to zero.
+    if (layers[size_t(target)].clipped) {
+        const int parent = layers[size_t(target)].parent;
+        for (int b = target + 1; b < int(layers.size()); ++b) {
+            if (layers[size_t(b)].parent != parent) continue;
+            if (!layers[size_t(b)].clipped) {
+                enableChain(b);
+                break;
+            }
+        }
+    }
+    // If soloing a group, enable its descendants (preferring ones that were on before soloing).
+    if (layers[size_t(target)].kind == Psd::Layer::Kind::group) {
+        auto isDescendant = [&](int idx) {
+            for (int p = layers[size_t(idx)].parent; p >= 0; p = layers[size_t(p)].parent)
+                if (p == target) return true;
+            return false;
+        };
+        bool anyRestored = false;
+        if (layerState_.preSolo && layerState_.preSolo->size() == layers.size()) {
+            for (size_t i = size_t(target) + 1; i < layers.size(); ++i)
+                if (isDescendant(int(i)) && (*layerState_.preSolo)[i]) {
+                    layerState_.visible[i] = true;
+                    anyRestored = true;
+                }
+        }
+        if (!anyRestored) {
+            for (size_t i = size_t(target) + 1; i < layers.size(); ++i)
+                if (isDescendant(int(i))) layerState_.visible[i] = true;
+        }
+    }
+}
+
+void Reader::toggleLayer(int index, bool solo) {
+    if (!layerState_.doc || index < 0 || size_t(index) >= layerState_.doc->layers.size()) return;
+    if (!solo) {
+        setLayerVisible(index, !layerState_.visible[size_t(index)]);
+        return;
+    }
+    if (layerState_.preSolo && layerState_.soloLayer == index && !layerState_.soloFromStep) {
+        layerState_.visible = *layerState_.preSolo;
+        layerState_.preSolo.reset();
+        layerState_.soloLayer = -1;
+    } else {
+        if (!layerState_.preSolo) layerState_.preSolo = layerState_.visible;
+        layerState_.soloLayer = index;
+        layerState_.soloFromStep = false;
+        applySoloTarget(index);
+    }
+    if (layerSync_) {
+        const auto keys = layerState_.doc->pathKeys();
+        const auto def = layerState_.doc->defaultVisibility();
+        syncOverrides_.clear();
+        for (size_t i = 0; i < keys.size(); ++i)
+            if (layerState_.visible[i] != def[i]) syncOverrides_[keys[i]] = layerState_.visible[i];
+    }
+    requestComposite();
+}
+
+void Reader::setLayerVisible(int index, bool visible) {
+    if (!layerState_.doc || index < 0 || size_t(index) >= layerState_.doc->layers.size()) return;
+    if (layerState_.visible[size_t(index)] == visible) return;
+    layerState_.preSolo.reset();
+    layerState_.soloLayer = -1;
+    layerState_.soloFromStep = false;
+    layerState_.visible[size_t(index)] = visible;
+    if (layerSync_) {
+        const auto keys = layerState_.doc->pathKeys();
+        syncOverrides_[keys[size_t(index)]] = visible;
+    }
+    requestComposite();
+}
+
+void Reader::toggleLayerGroup(int index) {
+    if (!layerState_.doc || index < 0 || size_t(index) >= layerState_.groupOpen.size()) return;
+    layerState_.groupOpen[size_t(index)] = !layerState_.groupOpen[size_t(index)];
+    Refresh(false);
+}
+
+void Reader::stepSoloLayer(int direction) {
+    if (!hasLayers()) return;
+    if (!layerState_.doc) {
+        layerState_.pendingSoloStep = direction;
+        ensureLayersLoaded();
+        return;
+    }
+    const auto &layers = layerState_.doc->layers;
+    std::vector<int> steppable;
+    for (size_t i = 0; i < layers.size(); ++i) {
+        const auto &l = layers[i];
+        if (l.kind == Psd::Layer::Kind::pixel || (l.kind == Psd::Layer::Kind::fill && l.solidFill)) steppable.push_back(int(i));
+    }
+    if (steppable.empty()) {
+        for (size_t i = 0; i < layers.size(); ++i) steppable.push_back(int(i));
+    }
+    if (steppable.empty()) return;
+
+    int pos = -1;
+    if (layerState_.soloFromStep && layerState_.soloLayer >= 0) {
+        const auto it = std::find(steppable.begin(), steppable.end(), layerState_.soloLayer);
+        if (it != steppable.end()) pos = int(it - steppable.begin());
+    }
+    int nextPos = 0;
+    if (direction == INT_MAX) {
+        nextPos = int(steppable.size()) - 1;
+    } else if (direction > 0) {
+        nextPos = std::min(int(steppable.size()) - 1, pos + 1);
+    } else {
+        if (pos <= 0) {
+            resetLayers();
+            return;
+        }
+        nextPos = pos - 1;
+    }
+    layerState_.preSolo.reset();
+    layerState_.soloLayer = steppable[size_t(nextPos)];
+    layerState_.soloFromStep = true;
+    applySoloTarget(layerState_.soloLayer);
+    requestComposite();
+}
+
+void Reader::resetLayers() {
+    if (layerSync_) syncOverrides_.clear();
+    if (!layerState_.doc) return;
+    layerState_.visible = layerState_.doc->defaultVisibility();
+    layerState_.preSolo.reset();
+    layerState_.soloLayer = -1;
+    layerState_.soloFromStep = false;
+    requestComposite();
+}
+
+void Reader::toggleLayerSync() {
+    layerSync_ = !layerSync_;
+    syncOverrides_.clear();
+    if (layerSync_ && layerState_.doc && layersModified()) {
+        const auto keys = layerState_.doc->pathKeys();
+        const auto def = layerState_.doc->defaultVisibility();
+        for (size_t i = 0; i < keys.size(); ++i)
+            if (layerState_.visible[i] != def[i]) syncOverrides_[keys[i]] = layerState_.visible[i];
+    }
+    Refresh(false);
+    if (onChange) onChange();
+}
+
+void Reader::fillLayerOverlayState(Overlay::State &state) const {
+    state.hasLayers = hasLayers();
+    state.layerSync = layerSync_;
+    if (!state.hasLayers || !layerState_.doc) return;
+
+    const auto &doc = *layerState_.doc;
+    const auto &layers = doc.layers;
+    const auto eff = doc.effectiveVisibility(layerState_.visible);
+    state.layersTotal = int(layers.size());
+    state.layersVisible = int(std::count(eff.begin(), eff.end(), true));
+    state.layersModified = layersModified();
+    state.layersComposing = layerState_.composing;
+    state.layersApproximate = state.layersModified && !layerState_.ignored.empty();
+    wxString approxTip;
+    for (const wxString &item : layerState_.ignored) approxTip += (approxTip.empty() ? wxString() : ", ") + item;
+    state.layersApproxTip = approxTip;
+
+    state.layerRows.clear();
+    state.layerRows.reserve(layers.size());
+    for (size_t i = 0; i < layers.size(); ++i) {
+        // Hide rows inside collapsed ancestor groups.
+        bool hiddenByFold = false;
+        for (int p = layers[i].parent; p >= 0 && size_t(p) < layerState_.groupOpen.size(); p = layers[size_t(p)].parent) {
+            if (!layerState_.groupOpen[size_t(p)]) {
+                hiddenByFold = true;
+                break;
+            }
+        }
+        if (hiddenByFold) continue;
+
+        const Psd::Layer &l = layers[i];
+        Overlay::LayerRow row;
+        row.index = int(i);
+        row.depth = l.depth;
+        row.name = l.name;
+        row.isGroup = l.kind == Psd::Layer::Kind::group;
+        row.open = i < layerState_.groupOpen.size() ? layerState_.groupOpen[i] : true;
+        row.visible = i < layerState_.visible.size() ? layerState_.visible[i] : !l.hidden;
+        row.effectiveVisible = eff[i];
+        row.clipped = l.clipped;
+        row.effects = l.effects;
+        row.unsupported = l.hasUnsupported(doc.info.mode, doc.info.depth);
+        row.isAdjustment = l.kind == Psd::Layer::Kind::adjustment;
+
+        const bool nonDefaultBlend = row.isGroup ? (l.blend != Psd::Blend::passThrough) : (l.blend != Psd::Blend::normal);
+        wxString meta;
+        if (nonDefaultBlend) meta = Psd::blendModeName(l.blend);
+        if (l.opacity < 255 || l.fill < 255) {
+            const int pct = int(std::lround((l.opacity / 255.0) * (l.fill / 255.0) * 100.0));
+            meta += (meta.empty() ? wxString() : " ") + wxString::Format("%d%%", pct);
+        }
+        row.meta = meta;
+
+        wxString tip = l.name.empty() ? K("(이름 없음)") : l.name;
+        if (!meta.empty()) tip += wxString::FromUTF8("  ·  ") + meta;
+        if (l.mask && !l.mask->disabled) tip += wxString::FromUTF8("  ·  ") + K("마스크");
+        const wxString reason = l.unsupportedReason(doc.info.mode, doc.info.depth);
+        if (!reason.empty()) tip += "\n" + K("재현 제외: ") + reason;
+        row.tip = tip;
+        state.layerRows.push_back(std::move(row));
+    }
+}
+
+wxString Reader::layerInfoLine() const {
+    if (!hasLayers() || !layerState_.doc) return {};
+    const auto &layers = layerState_.doc->layers;
+    const auto eff = layerState_.doc->effectiveVisibility(layerState_.visible);
+    const int vis = int(std::count(eff.begin(), eff.end(), true));
+    if (!layersModified()) return wxString::Format("Layers  %d", int(layers.size()));
+    wxString line = wxString::Format(K("Layers  %d / %d (수정됨%s)"), vis, int(layers.size()),
+                                     !layerState_.ignored.empty() ? K(" · 근사치") : wxString());
+    if (layerState_.soloLayer >= 0 && size_t(layerState_.soloLayer) < layers.size())
+        line += "\n" + K("Layer  ") + layers[size_t(layerState_.soloLayer)].name;
+    return line;
 }
 
 wxImage Reader::processedImage(const Picture &picture) const {
@@ -409,10 +869,16 @@ void Reader::drawPages(wxGraphicsContext &gc, bool capturing) {
         if (!capturing && !rect.intersects(view)) continue;
         if (const Picture *picture = pictureFor(frame.page)) {
             wxImage source;
-            if (frame.page == index) source = playback_.image();
-            else if (const auto player = otherPlayers_.find(frame.page); player != otherPlayers_.end()) source = player->second->image();
-            const bool still = !source.IsOk();
-            if (still) source = picture->image;
+            bool animated = false;
+            if (frame.page == index && model_.mode() != ViewMode::webtoon && layersModified() && layerState_.compositedImage.IsOk()) {
+                source = layerState_.compositedImage;
+            } else {
+                if (frame.page == index) source = playback_.image();
+                else if (const auto player = otherPlayers_.find(frame.page); player != otherPlayers_.end()) source = player->second->image();
+                animated = source.IsOk();
+            }
+            const bool still = !animated;
+            if (!source.IsOk()) source = picture->image;
             const wxImage displayed = displayImage(source, frame.page);
             if (!displayed.IsOk()) continue;
             gc.PushState();
@@ -553,7 +1019,7 @@ void Reader::onMouse(wxMouseEvent &event) {
     }
     if (event.LeftDown()) {
         SetFocus();
-        if (overlay_.mouseDown(point)) {
+        if (overlay_.mouseDown(point, event.AltDown())) {
             overlayDrag_ = true;
             if (!HasCapture()) CaptureMouse();
             return;

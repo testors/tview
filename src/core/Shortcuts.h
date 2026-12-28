@@ -18,7 +18,7 @@ enum class Action {
     copyExif, copyPath, copyView, copyFile, trash, deleteFile, gps, editor, printImage, wallpaper,
     rename, shelfCopy, shelfMove, shelfMenu, frame, mini, fitWindow, groupMenu, sortMenu, preferences,
     center, upperLeft, upperRight, lowerLeft, lowerRight, nearest, smooth, sharpen, negative, gamma,
-    flip, mirror, transparency, gray, sepia, rotateZero, rotate90Left, rotate90Right, rotate180, zoomLock
+    flip, mirror, transparency, gray, sepia, rotateZero, rotate90Left, rotate90Right, rotate180, zoomLock, layerPanel
 };
 
 namespace Shortcuts {

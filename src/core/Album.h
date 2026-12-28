@@ -56,6 +56,7 @@ struct Picture {
     wxString details;
     std::optional<double> latitude, longitude;
     std::shared_ptr<FrameSequence> animation;
+    bool hasLayers = false;
     size_t cost() const { return image.IsOk() ? size_t(image.GetWidth()) * image.GetHeight() * 4 : 1; }
 };
 

@@ -159,6 +159,19 @@ void ViewerFrame::buildMenu(MenuGroup group, MenuModel &menu) {
                                        Action::transparency, Action::gray, Action::sepia, Action::rotateZero, Action::rotate90Left, Action::rotate90Right,
                                        Action::rotate180});
         submenu(menu, K("애니메이션"), {Action::animPlay, Action::animPrev, Action::animNext, Action::animFirst, Action::animLast, Action::animInfo});
+        {
+            const bool hasLayers = reader_->hasLayers();
+            MenuModel layers = menu.submenu(K("레이어"), hasLayers || reader_->layerSync());
+            addAction(layers, Action::layerPanel, overlay.showLayers, hasLayers);
+            layers.separator();
+            layers.add(K("이전 레이어 단독 보기"), [this] { reader_->stepSoloLayer(-1); }, Shortcuts::hint(Action::animPrev), false, hasLayers);
+            layers.add(K("다음 레이어 단독 보기"), [this] { reader_->stepSoloLayer(1); }, Shortcuts::hint(Action::animNext), false, hasLayers);
+            layers.add(K("원래대로 (합성 이미지)"), [this] { reader_->resetLayers(); }, Shortcuts::hint(Action::animFirst), false,
+                       reader_->layersModified());
+            layers.separator();
+            layers.add(K("다른 파일에도 적용"), [this] { reader_->toggleLayerSync(); }, {}, reader_->layerSync(),
+                       hasLayers || reader_->layerSync());
+        }
         addAction(menu, Action::frame, overlay.borderHidden);
         addAction(menu, Action::mini, overlay.showMini);
         addAction(menu, Action::fullscreen, IsFullScreen());

@@ -287,6 +287,33 @@ void ViewerFrame::doFile(Action action) {
     }
     case Action::printImage: printImage(page); break;
     case Action::wallpaper: {
+        if (reader_->layersModified()) {
+            reader_->loadOriginalPicture([this, alive = alive_, page](std::optional<Picture> picture, wxString error) {
+                if (!*alive || selectedPage() != page) return;
+                if (!picture) {
+                    alert(error);
+                    return;
+                }
+                try {
+                    const wxImage image = reader_->processedImage(*picture);
+                    const wxString folder = wxFileName::CreateTempFileName(Text::joinPath(wxFileName::GetTempDir(), "TView-"));
+                    wxRemoveFile(folder);
+                    if (!wxFileName::Mkdir(folder)) throw TViewError(K("임시 폴더를 만들 수 없습니다."));
+                    const wxString tempPng = Text::joinPath(folder, Text::sanitizeFileName(wxFileName(page.name).GetName() + ".png"));
+                    if (!image.SaveFile(tempPng, wxBITMAP_TYPE_PNG)) {
+                        wxFileName::Rmdir(folder, wxPATH_RMDIR_RECURSIVE);
+                        throw TViewError(K("바탕 화면 이미지를 저장할 수 없습니다."));
+                    }
+                    const wxString stored = Wallpapers::store(tempPng);
+                    wxFileName::Rmdir(folder, wxPATH_RMDIR_RECURSIVE);
+                    Platform::setWallpaper(stored);
+                    Wallpapers::prune({}, 10, Platform::currentWallpapers());
+                } catch (const TViewError &e) {
+                    alert(e.message);
+                }
+            });
+            break;
+        }
         wxString file = originalFile();
         // An image from an archive needs a lasting copy. The same image reuses its copy.
         if (!page.isLocal()) file = Wallpapers::store(file);

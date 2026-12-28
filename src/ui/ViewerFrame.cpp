@@ -17,6 +17,7 @@
 #include <wx/menu.h>
 #include <wx/sizer.h>
 #include <wx/tokenzr.h>
+#include <climits>
 #include <random>
 #include <thread>
 
@@ -272,7 +273,10 @@ Overlay::State ViewerFrame::overlayState() {
     if (overlay.showInfo && reader_->album() && model.count() > 0) {
         const Picture *picture = reader_->currentPicture();
         s.info = reader_->album()->pages[size_t(model.index())].name + "\n" + (picture ? picture->details : wxString());
+        const wxString layerLine = reader_->layerInfoLine();
+        if (!layerLine.empty()) s.info += "\n" + layerLine;
     }
+    reader_->fillLayerOverlayState(s);
     wxString status;
     if (overlay.showMini && IsFullScreen() && reader_->album() && model.count() > 0)
         status = reader_->album()->pages[size_t(model.index())].name + "  " + model.pageLabel();
@@ -495,10 +499,27 @@ void ViewerFrame::perform(Action action) {
         view->relayoutOverlay();
         break;
     case Action::zoomMenu: overlay.showZoom = !overlay.showZoom; view->relayoutOverlay(); break;
-    case Action::animNext: view->playback().seek(view->playback().index() + 1); break;
-    case Action::animPrev: view->playback().seek(view->playback().index() - 1); break;
-    case Action::animFirst: view->playback().seek(0); break;
-    case Action::animLast: view->playback().seek(view->playback().count() - 1); break;
+    case Action::layerPanel:
+        overlay.showLayers = !overlay.showLayers;
+        if (overlay.showLayers) view->ensureLayersLoaded();
+        view->relayoutOverlay();
+        break;
+    case Action::animNext:
+        if (view->playback().count() > 1) view->playback().seek(view->playback().index() + 1);
+        else if (view->hasLayers()) view->stepSoloLayer(1);
+        break;
+    case Action::animPrev:
+        if (view->playback().count() > 1) view->playback().seek(view->playback().index() - 1);
+        else if (view->hasLayers()) view->stepSoloLayer(-1);
+        break;
+    case Action::animFirst:
+        if (view->playback().count() > 1) view->playback().seek(0);
+        else if (view->hasLayers()) view->resetLayers();
+        break;
+    case Action::animLast:
+        if (view->playback().count() > 1) view->playback().seek(view->playback().count() - 1);
+        else if (view->hasLayers()) view->stepSoloLayer(INT_MAX);
+        break;
     case Action::animPlay: view->playback().toggle(); break;
     case Action::animInfo: overlay.showAnimation = !overlay.showAnimation; view->Refresh(false); break;
     case Action::randomNext:

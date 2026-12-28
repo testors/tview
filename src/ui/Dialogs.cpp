@@ -79,6 +79,7 @@ void ViewerFrame::help() {
                              "자유 이동    Alt+드래그", "캔버스 스크롤    Ctrl+Shift+드래그", "외부 앱으로 파일 드래그    Ctrl+드래그",
                              "확대·축소 (포인터 위치 기준)    Ctrl+휠, 터치패드 핀치", "1% 확대·축소    Shift+휠",
                              "이전·다음 페이지    터치패드 좌우 쓸기, 휠 좌우 기울이기",
+                             "PSD 레이어 단독 보기    , / . (원래대로 Shift+, · 눈 아이콘 ⌥+클릭)",
                              "휴지통 이동·이름 변경·보관함 이동 되돌리기    Ctrl+Z (다시 실행 Ctrl+Shift+Z)"})
         text += K(line) + "\n\n";
     auto *view = new wxTextCtrl(&dialog, wxID_ANY, text, wxDefaultPosition, wxDefaultSize, wxTE_MULTILINE | wxTE_READONLY);

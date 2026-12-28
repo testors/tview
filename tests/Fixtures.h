@@ -1,9 +1,11 @@
 #pragma once
 
 #include <wx/colour.h>
+#include <wx/gdicmn.h>
 #include <wx/image.h>
 #include <wx/string.h>
 #include <cstdint>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -27,6 +29,49 @@ Data gif(const std::vector<int> &delays, int loops);
 Data apng(const std::vector<wxColour> &colors, const std::vector<int> &delays, int width = 4, int height = 3);
 // A PSD with an 8-bit RGBA composite of `pixels` (row-major 0xAARRGGBB); `exif` goes in resource 1058.
 Data psd(int width, int height, const std::vector<uint32_t> &pixels, const Data &exif = {});
+
+// Programmatic layered PSD / PSB builder for layer parser, compositor and viewer tests.
+struct PsdLayerSpec {
+    wxString name;
+    wxRect bounds;
+    std::vector<uint32_t> pixels; // row-major 0xAARRGGBB covering `bounds`
+    uint32_t blend = 0x6E6F726Du; // 'norm'
+    uint8_t opacity = 255;
+    uint8_t fill = 255;
+    bool hidden = false;
+    bool clipped = false;
+    int sectionType = 0; // 0 normal, 1 open group, 2 closed group, 3 group end divider
+    int compression = 0; // 0 raw, 1 RLE, 2 ZIP, 3 ZIP+prediction
+    bool hasAlphaChannel = true;
+    std::optional<wxRect> maskBounds;
+    std::vector<uint8_t> maskPixels;
+    uint8_t maskDefault = 255;
+    uint8_t maskFlags = 0;
+    uint8_t maskDensity = 255;
+    double maskFeather = 0.0;
+    uint32_t adjustmentKey = 0;
+    std::optional<wxColour> solidFill;
+    bool gradientFill = false;
+    bool effects = false;
+    bool effectsDisabled = false;
+    bool blendIf = false;
+    bool knockout = false;
+    bool vectorMask = false;
+};
+
+struct PsdDocSpec {
+    int width = 1, height = 1;
+    int depth = 8; // 8, 16, 32
+    int mode = 3;  // 1 Gray, 3 RGB, 4 CMYK
+    bool psb = false;
+    bool storeInLrBlock = false;
+    bool hasRealMergedData = true;
+    int mergedCompression = 0;
+    std::vector<uint32_t> mergedPixels;
+    std::vector<PsdLayerSpec> layers; // bottom-to-top (PSD file order)
+};
+
+Data layeredPsd(const PsdDocSpec &spec);
 // The TIFF block of an EXIF segment with an orientation and optional GPS coordinates.
 Data exifTiff(int orientation, double latitude = 0, double longitude = 0, bool gps = false);
 // A JPEG whose top-left 4×4 corner is red on green, with an EXIF block.

@@ -3,6 +3,7 @@
 #include "Errors.h"
 #include "Formats.h"
 #include "Frames.h"
+#include "Psd.h"
 #include "Text.h"
 
 #include <wx/datetime.h>
@@ -454,6 +455,7 @@ Picture Album::load(int index, DecodeSize resolution) {
     picture.latitude = metadata.latitude;
     picture.longitude = metadata.longitude;
     picture.animation = animation;
+    picture.hasLayers = header->kind == Codec::Kind::Psd && Psd::hasLayers(bytes);
     return picture;
 }
 

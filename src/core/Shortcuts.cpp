@@ -125,6 +125,7 @@ const std::vector<Entry> &table() {
         {Action::rotate90Right, "오른쪽 90°", keys({"⌥+→"})},
         {Action::rotate180, "180° 회전", keys({"⌥+↓"})},
         {Action::zoomLock, "확대율 고정", keys({"Ctrl+K"})},
+        {Action::layerPanel, "레이어 패널", keys({"L"})},
     };
     return entries;
 }

@@ -1,17 +1,16 @@
 #include "Psd.h"
 #include "CodecFormats.h"
 #include "Errors.h"
+#include "PsdInternal.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
+#include <zlib.h>
 
 namespace Psd {
-namespace {
-
-enum Mode { Bitmap = 0, Gray = 1, Indexed = 2, Rgb = 3, Cmyk = 4, Multichannel = 7, Duotone = 8, Lab = 9 };
-
-constexpr uint64_t kMaxPixels = 500000000;
+namespace Internal {
 
 bool unpackBits(const uint8_t *src, uint64_t length, uint8_t *dst, uint64_t wanted) {
     uint64_t in = 0, out = 0;
@@ -33,7 +32,155 @@ bool unpackBits(const uint8_t *src, uint64_t length, uint8_t *dst, uint64_t want
     return out == wanted;
 }
 
-} // namespace
+bool inflateBytes(const uint8_t *src, uint64_t length, uint8_t *dst, uint64_t wanted) {
+    if (wanted == 0) return true;
+    if (!src || length == 0) return false;
+    z_stream zs{};
+    if (inflateInit(&zs) != Z_OK) return false;
+    uint64_t inPos = 0, outPos = 0;
+    constexpr uint64_t kChunk = uint64_t(std::numeric_limits<uInt>::max());
+    int status = Z_OK;
+    while (status == Z_OK) {
+        if (zs.avail_in == 0 && inPos < length) {
+            const uInt chunk = uInt(std::min<uint64_t>(length - inPos, kChunk));
+            zs.next_in = const_cast<Bytef *>(reinterpret_cast<const Bytef *>(src + inPos));
+            zs.avail_in = chunk;
+            inPos += chunk;
+        }
+        if (zs.avail_out == 0 && outPos < wanted) {
+            const uInt chunk = uInt(std::min<uint64_t>(wanted - outPos, kChunk));
+            zs.next_out = reinterpret_cast<Bytef *>(dst + outPos);
+            zs.avail_out = chunk;
+            outPos += chunk;
+        }
+        status = inflate(&zs, Z_NO_FLUSH);
+        if (status == Z_STREAM_END) break;
+        if (status != Z_OK) {
+            inflateEnd(&zs);
+            return false;
+        }
+        if (zs.avail_out == 0 && outPos == wanted) {
+            // Drain any trailing checksum bytes if present, or accept complete output.
+            uint8_t sink[16];
+            zs.next_out = sink;
+            zs.avail_out = sizeof sink;
+            const int tail = inflate(&zs, Z_SYNC_FLUSH);
+            const bool done = (tail == Z_STREAM_END || tail == Z_OK || tail == Z_BUF_ERROR) && zs.avail_out == sizeof sink;
+            inflateEnd(&zs);
+            return done;
+        }
+        if (zs.avail_in == 0 && inPos == length) break;
+    }
+    const uint64_t produced = outPos - zs.avail_out;
+    inflateEnd(&zs);
+    return status == Z_STREAM_END && produced == wanted;
+}
+
+void unpredictRow(uint8_t *row, uint64_t width, int depth, std::vector<uint8_t> &scratch) {
+    if (width <= 1) return;
+    if (depth == 8) {
+        uint8_t acc = row[0];
+        for (uint64_t x = 1; x < width; ++x) {
+            acc = uint8_t(acc + row[x]);
+            row[x] = acc;
+        }
+    } else if (depth == 16) {
+        uint16_t acc = Endian::be16(row);
+        for (uint64_t x = 1; x < width; ++x) {
+            acc = uint16_t(acc + Endian::be16(row + x * 2));
+            row[x * 2] = uint8_t(acc >> 8);
+            row[x * 2 + 1] = uint8_t(acc & 0xFF);
+        }
+    } else if (depth == 32) {
+        const uint64_t rowBytes = width * 4;
+        uint8_t acc = row[0];
+        for (uint64_t i = 1; i < rowBytes; ++i) {
+            acc = uint8_t(acc + row[i]);
+            row[i] = acc;
+        }
+        scratch.resize(size_t(rowBytes));
+        for (uint64_t x = 0; x < width; ++x) {
+            scratch[size_t(x * 4 + 0)] = row[x];
+            scratch[size_t(x * 4 + 1)] = row[width + x];
+            scratch[size_t(x * 4 + 2)] = row[width * 2 + x];
+            scratch[size_t(x * 4 + 3)] = row[width * 3 + x];
+        }
+        std::memcpy(row, scratch.data(), size_t(rowBytes));
+    }
+}
+
+bool decompressChannel(const uint8_t *src, uint64_t length, uint64_t width, uint64_t height, int depth, bool psb,
+                       std::vector<uint8_t> &out) {
+    out.clear();
+    if (width == 0 || height == 0) return true;
+    if (width > 300000 || height > 300000 || width * height > kMaxPixels) return false;
+    if (!src || length < 2) return false;
+    const uint64_t rowBytes = depth == 1 ? (width + 7) / 8 : width * uint64_t(depth / 8);
+    if (rowBytes == 0 || height > kMaxPixels * 16 / rowBytes) return false;
+    const uint64_t totalBytes = rowBytes * height;
+    const int compression = Endian::be16(src);
+    const uint8_t *payload = src + 2;
+    const uint64_t payloadLen = length - 2;
+    try {
+        out.resize(size_t(totalBytes));
+    } catch (const std::bad_alloc &) {
+        return false;
+    }
+    if (compression == 0) {
+        if (payloadLen < totalBytes) return false;
+        std::memcpy(out.data(), payload, size_t(totalBytes));
+        return true;
+    }
+    if (compression == 1) {
+        const uint64_t countSize = psb ? 4 : 2;
+        if (height > payloadLen / countSize) return false;
+        uint64_t pos = height * countSize;
+        for (uint64_t y = 0; y < height; ++y) {
+            const uint64_t rowLen = psb ? Endian::be32(payload + y * 4) : Endian::be16(payload + y * 2);
+            if (pos > payloadLen || rowLen > payloadLen - pos || !unpackBits(payload + pos, rowLen, out.data() + y * rowBytes, rowBytes))
+                return false;
+            pos += rowLen;
+        }
+        return true;
+    }
+    if (compression == 2 || compression == 3) {
+        if (!inflateBytes(payload, payloadLen, out.data(), totalBytes)) return false;
+        if (compression == 3) {
+            if (depth != 8 && depth != 16 && depth != 32) return false;
+            std::vector<uint8_t> scratch;
+            for (uint64_t y = 0; y < height; ++y) unpredictRow(out.data() + y * rowBytes, width, depth, scratch);
+        }
+        return true;
+    }
+    return false;
+}
+
+uint8_t sampleToByte(const uint8_t *row, uint64_t x, int depth, bool linear32) {
+    switch (depth) {
+    case 1: return (row[x / 8] >> (7 - x % 8)) & 1 ? 0 : 255; // 1 is black
+    case 8: return row[x];
+    case 16: return uint8_t((Endian::be16(row + x * 2) + 128) / 257);
+    default: {
+        const uint32_t bits = Endian::be32(row + x * 4);
+        float f;
+        std::memcpy(&f, &bits, 4);
+        if (!std::isfinite(f)) f = 0.0f;
+        const double clamped = std::clamp(double(f), 0.0, 1.0);
+        const double v = linear32 ? clamped : std::pow(clamped, 1.0 / 2.2);
+        return uint8_t(std::clamp<long>(std::lround(v * 255.0), 0, 255));
+    }
+    }
+}
+
+void targetSize(const Info &info, int longestEdge, int &outW, int &outH) {
+    outW = info.width;
+    outH = info.height;
+    if (longestEdge > 0) Codec::scaledToLongestEdge(outW, outH, longestEdge);
+}
+
+} // namespace Internal
+
+using namespace Internal;
 
 std::optional<Sections> sections(const Bytes &bytes) {
     const uint8_t *p = bytes.data();
@@ -96,6 +243,15 @@ Bytes iccProfile(const Bytes &bytes) {
     return {};
 }
 
+bool hasRealMergedData(const Bytes &bytes) {
+    const auto layout = sections(bytes);
+    const auto blocks = layout ? resources(bytes, *layout) : std::nullopt;
+    if (!blocks) return true;
+    for (const Resource &r : *blocks)
+        if (r.signature == "8BIM" && r.id == 1057 && r.size >= 5) return bytes[size_t(r.data + 4)] != 0;
+    return true;
+}
+
 std::optional<Info> probe(const Bytes &bytes) {
     if (bytes.size() < 26 || !bytes.startsWith("8BPS", 4)) return std::nullopt;
     const uint8_t *p = bytes.data();
@@ -145,6 +301,7 @@ std::vector<uint8_t> read(const Bytes &bytes, Info &out, wxString *error) {
     const uint64_t planeBytes = rowBytes * height;
     std::vector<const uint8_t *> planes(size_t(wanted), nullptr);
     std::vector<std::vector<uint8_t>> unpacked;
+    std::vector<uint8_t> zipBuffer;
 
     if (compression == 0) {
         for (int c = 0; c < wanted; ++c) {
@@ -174,24 +331,29 @@ std::vector<uint8_t> read(const Bytes &bytes, Info &out, wxString *error) {
             }
             planes[size_t(c)] = plane.data();
         }
+    } else if (compression == 2 || compression == 3) {
+        if (compression == 3 && depth != 8 && depth != 16 && depth != 32) return fail("PSD 합성 이미지의 압축을 풀 수 없습니다.");
+        const uint64_t needed = planeBytes * uint64_t(wanted);
+        try {
+            zipBuffer.resize(size_t(needed));
+        } catch (const std::bad_alloc &) {
+            return fail("PSD 이미지 메모리를 확보할 수 없습니다.");
+        }
+        if (pos > n || !inflateBytes(p + pos, n - pos, zipBuffer.data(), needed))
+            return fail("PSD 합성 이미지의 압축을 풀 수 없습니다.");
+        if (compression == 3) {
+            std::vector<uint8_t> scratch;
+            for (int c = 0; c < wanted; ++c)
+                for (uint64_t y = 0; y < height; ++y)
+                    unpredictRow(zipBuffer.data() + uint64_t(c) * planeBytes + y * rowBytes, width, depth, scratch);
+        }
+        for (int c = 0; c < wanted; ++c) planes[size_t(c)] = zipBuffer.data() + uint64_t(c) * planeBytes;
     } else {
-        return fail("ZIP으로 압축된 PSD 합성 이미지는 지원하지 않습니다.");
+        return fail("지원하지 않는 PSD 압축 방식입니다.");
     }
 
     auto sample = [&](int c, uint64_t x, uint64_t y) -> int {
-        const uint8_t *row = planes[size_t(c)] + y * rowBytes;
-        switch (depth) {
-        case 1: return (row[x / 8] >> (7 - x % 8)) & 1 ? 0 : 255; // 1 is black
-        case 8: return row[x];
-        case 16: return (Endian::be16(row + x * 2) + 128) / 257;
-        default: {
-            const uint32_t bits = Endian::be32(row + x * 4);
-            float f;
-            std::memcpy(&f, &bits, 4);
-            const double v = std::pow(std::clamp(double(f), 0.0, 1.0), 1 / 2.2);
-            return int(std::lround(v * 255));
-        }
-        }
+        return sampleToByte(planes[size_t(c)] + y * rowBytes, x, depth, false);
     };
 
     const bool alpha = info->hasAlpha && wanted > base;
@@ -254,6 +416,16 @@ Picture psdDecode(const Bytes &bytes, const Codec::DecodeOptions &options, wxStr
     if (options.frame > 0) {
         error = missingFrame(options.frame);
         return out;
+    }
+    // When Photoshop saved the file without "Maximize Compatibility", synthesize from layers.
+    if (!Psd::hasRealMergedData(bytes)) {
+        if (const auto doc = Psd::parse(bytes); doc && !doc->layers.empty()) {
+            const Psd::Composite comp = Psd::compose(bytes, *doc, doc->defaultVisibility(), options.longestEdge);
+            if (comp.image.IsOk()) {
+                out.image = comp.image;
+                return out; // ICC already converted by Psd::compose
+            }
+        }
     }
     Psd::Info info;
     const std::vector<uint8_t> rgba = Psd::read(bytes, info, &error);

@@ -1,6 +1,7 @@
 #include "Overlay.h"
 #include "core/Errors.h"
 #include "core/Store.h"
+#include "core/Text.h"
 
 #include <wx/brush.h>
 #include <wx/font.h>
@@ -159,6 +160,52 @@ void info(wxGraphicsContext &gc, const wxRect2DDouble &r, const wxColour &c) {
     line(gc, r, 8, 7, 8, 11.5);
     line(gc, r, 8, 4.5, 8, 4.7);
 }
+void layersGlyph(wxGraphicsContext &gc, const wxRect2DDouble &r, const wxColour &c) {
+    stroke(gc, r, c, 1.35);
+    polyline(gc, r, {{8, 2.2}, {14, 5.5}, {8, 8.8}, {2, 5.5}}, true);
+    polyline(gc, r, {{2, 8.6}, {8, 11.9}, {14, 8.6}});
+    polyline(gc, r, {{2, 11.6}, {8, 14.9}, {14, 11.6}});
+}
+void eyeGlyph(wxGraphicsContext &gc, const wxRect2DDouble &r, const wxColour &c, bool open, bool dimmed) {
+    if (open) {
+        const wxColour col = dimmed ? wxColour(c.Red(), c.Green(), c.Blue(), int(c.Alpha() * 0.42)) : c;
+        stroke(gc, r, col, 1.35);
+        wxGraphicsPath p = gc.CreatePath();
+        const auto left = at(r, 1.5, 8), right = at(r, 14.5, 8);
+        const auto topC = at(r, 8, 2.2), botC = at(r, 8, 13.8);
+        p.MoveToPoint(left);
+        p.AddQuadCurveToPoint(topC.m_x, topC.m_y, right.m_x, right.m_y);
+        p.AddQuadCurveToPoint(botC.m_x, botC.m_y, left.m_x, left.m_y);
+        gc.StrokePath(p);
+        gc.SetPen(*wxTRANSPARENT_PEN);
+        gc.SetBrush(wxBrush(col));
+        const auto a = at(r, 5.8, 5.8), b = at(r, 10.2, 10.2);
+        gc.DrawEllipse(a.m_x, a.m_y, b.m_x - a.m_x, b.m_y - a.m_y);
+    } else {
+        const wxColour col(c.Red(), c.Green(), c.Blue(), int(c.Alpha() * 0.35));
+        stroke(gc, r, col, 1.3);
+        const auto a = at(r, 4.2, 4.2), b = at(r, 11.8, 11.8);
+        gc.DrawEllipse(a.m_x, a.m_y, b.m_x - a.m_x, b.m_y - a.m_y);
+    }
+}
+void syncGlyph(wxGraphicsContext &gc, const wxRect2DDouble &r, const wxColour &c) {
+    stroke(gc, r, c, 1.5);
+    line(gc, r, 2.5, 5.5, 13.5, 5.5);
+    polyline(gc, r, {{10.5, 2.8}, {13.5, 5.5}, {10.5, 8.2}});
+    line(gc, r, 13.5, 10.5, 2.5, 10.5);
+    polyline(gc, r, {{5.5, 7.8}, {2.5, 10.5}, {5.5, 13.2}});
+}
+void triangleGlyph(wxGraphicsContext &gc, const wxRect2DDouble &r, const wxColour &c, bool open) {
+    gc.SetPen(*wxTRANSPARENT_PEN);
+    gc.SetBrush(wxBrush(c));
+    if (open) polyline(gc, r, {{3.5, 5.5}, {12.5, 5.5}, {8, 11.5}}, true, true);
+    else polyline(gc, r, {{5.5, 3.5}, {11.5, 8}, {5.5, 12.5}}, true, true);
+}
+void clipArrowGlyph(wxGraphicsContext &gc, const wxRect2DDouble &r, const wxColour &c) {
+    stroke(gc, r, c, 1.4);
+    polyline(gc, r, {{4, 2.5}, {4, 10.5}, {12.5, 10.5}});
+    polyline(gc, r, {{9.5, 7.8}, {12.5, 10.5}, {9.5, 13.2}});
+}
 void photos(wxGraphicsContext &gc, const wxRect2DDouble &r, const wxColour &c) {
     stroke(gc, r, c, 0.55);
     gc.PushState();
@@ -212,6 +259,25 @@ void roundedRect(wxGraphicsContext &gc, const wxRect &rect, double radius, const
     if (radius > 0) gc.DrawRoundedRectangle(rect.x + 0.5, rect.y + 0.5, rect.width - 1, rect.height - 1, radius);
     else gc.DrawRectangle(rect.x, rect.y, rect.width, rect.height);
 }
+
+wxString elideText(wxGraphicsContext &gc, const wxString &text, double maxWidth) {
+    if (maxWidth <= 0 || text.empty()) return {};
+    double tw = 0, th = 0;
+    gc.GetTextExtent(text, &tw, &th);
+    if (tw <= maxWidth) return text;
+    const wxString ellipsis = wxString::FromUTF8("…");
+    double ew = 0;
+    gc.GetTextExtent(ellipsis, &ew, &th);
+    if (ew >= maxWidth) return ellipsis;
+    size_t lo = 0, hi = text.length();
+    while (lo < hi) {
+        const size_t mid = (lo + hi + 1) / 2;
+        gc.GetTextExtent(text.Left(mid), &tw, &th);
+        if (tw + ew <= maxWidth) lo = mid;
+        else hi = mid - 1;
+    }
+    return text.Left(lo) + ellipsis;
+}
 } // namespace
 
 // ---- Overlay
@@ -240,9 +306,10 @@ void Overlay::layout(const wxSize &size, const std::function<int(int)> &dip) {
     const int toolbarH = dip(29);
     strip_ = wxRect(0, 0, w, toolbarH);
     const bool stripShown = topPinned || atTop_;
-    const bool compact = w < dip(650);
+    const bool compact = w < dip(670);
     add(Kind::menu, int(MenuGroup::file), wxRect(dip(7), dip(2), dip(46), dip(25)), menuGroupTitle(MenuGroup::file));
     if (w >= dip(330)) add(Kind::info, 0, wxRect(dip(55), dip(2), dip(64), dip(25)), "EXIF", K("이미지 정보 (Tab)"));
+    if (w >= dip(400)) add(Kind::layers, 0, wxRect(dip(121), dip(2), dip(64), dip(25)), K("레이어"), K("레이어 패널 (L)"));
     int right = w - dip(7);
     if (w >= dip(260)) add(Kind::topPin, 0, wxRect(right - dip(27), dip(2), dip(27), dip(25)), {}, Shortcuts::label(Action::top));
     right -= dip(31);
@@ -306,6 +373,87 @@ void Overlay::layout(const wxSize &size, const std::function<int(int)> &dip) {
     controls_[zoom].visible = showZoom;
     openArea_ = wxRect((w - dip(380)) / 2, (h - dip(188)) / 2 - dip(3), dip(380), dip(188));
     add(Kind::openFile, 0, wxRect(openArea_.x + dip(133), openArea_.y + dip(152), dip(114), dip(32)), K("파일 열기…"));
+
+    if (state) last_ = state();
+    updateLayerGeometry(last_);
+}
+
+void Overlay::updateLayerGeometry(const State &s, wxGraphicsContext *gc) {
+    layerHits_.clear();
+    layerPanel_ = layerList_ = layerResetRect_ = layerSyncRect_ = layerChip_ = layerChipResetRect_ = wxRect();
+    layerMaxScroll_ = 0;
+    if (s.count <= 0 || !s.hasLayers) return;
+
+    const int w = size_.x, h = size_.y;
+    const bool stripShown = topPinned || atTop_;
+    const bool barShown = barPinned || atBottom_;
+    const int toolbarH = dip_(29);
+    const int overlayY = stripShown ? toolbarH + dip_(10) : dip_(10);
+    const bool chipShown = s.layersModified && h >= dip_(190);
+
+    // Status chip (always shown when modified, even with panel & bottom bar hidden).
+    if (chipShown) {
+        const wxString mainText = wxString::Format(K("레이어 %d/%d 표시"), s.layersVisible, s.layersTotal);
+        const wxString approxText = s.layersApproximate ? (wxString::FromUTF8(" · ") + K("근사치")) : wxString();
+        double textW = dip_(110);
+        if (gc) {
+            gc->SetFont(uiFont(dip_(11), wxFONTWEIGHT_MEDIUM), *wxWHITE);
+            double th = 0;
+            gc->GetTextExtent(mainText + approxText, &textW, &th);
+        } else {
+            textW = dip_(int((mainText.length() + approxText.length()) * 9));
+        }
+        const int resetW = dip_(58);
+        const int chipW = std::min(w - dip_(20), int(std::ceil(textW)) + resetW + dip_(34));
+        const int chipH = dip_(34);
+        const int chipY = barShown ? h - dip_(98) : h - dip_(48);
+        layerChip_ = wxRect((w - chipW) / 2, chipY, chipW, chipH);
+        layerChipResetRect_ = wxRect(layerChip_.GetRight() - resetW - dip_(6), layerChip_.y + dip_(5), resetW, dip_(24));
+        layerHits_.push_back({LayerRole::chipReset, -1, -1, layerChipResetRect_, K("파일에 저장된 원래 상태로 되돌리기 (Shift+,)"), true});
+        const wxString chipTip = s.layersApproximate && !s.layersApproxTip.empty() ? (K("무시됨: ") + s.layersApproxTip)
+                                                                                   : K("파일에 저장된 합성 이미지와 다른 레이어 표시 상태");
+        layerHits_.push_back({LayerRole::chip, -1, -1, layerChip_, chipTip, true});
+    }
+
+    // Layer panel on the right.
+    if (!showLayers || h < dip_(130)) return;
+    const int panelTop = showZoom ? zoomBox_.GetBottom() + dip_(8) : overlayY;
+    const int bottomReserve = barShown ? dip_(106) : (chipShown ? dip_(56) : dip_(14));
+    const int maxH = h - panelTop - bottomReserve;
+    if (maxH < dip_(64)) return;
+
+    const int panelW = std::min(dip_(292), std::max(dip_(200), w - dip_(24)));
+    const int headerH = dip_(30);
+    const int rowH = dip_(26);
+    const int padBottom = dip_(4);
+    const int contentH = int(s.layerRows.size()) * rowH;
+    const int panelH = std::min(maxH, headerH + std::max(rowH, contentH) + padBottom);
+    layerPanel_ = wxRect(w - panelW - dip_(12), panelTop, panelW, panelH);
+    layerList_ = wxRect(layerPanel_.x, layerPanel_.y + headerH, layerPanel_.width, std::max(0, layerPanel_.height - headerH - padBottom));
+    layerMaxScroll_ = std::max(0, contentH - layerList_.height);
+    layerScroll_ = std::clamp(layerScroll_, 0, layerMaxScroll_);
+
+    layerSyncRect_ = wxRect(layerPanel_.GetRight() - dip_(28), layerPanel_.y + dip_(4), dip_(22), dip_(22));
+    layerResetRect_ = wxRect(layerSyncRect_.x - dip_(58), layerPanel_.y + dip_(4), dip_(54), dip_(22));
+    layerHits_.push_back({LayerRole::sync, -1, -1, layerSyncRect_, K("다른 PSD 파일에도 같은 이름의 레이어 상태 적용"), true});
+    layerHits_.push_back({LayerRole::reset, -1, -1, layerResetRect_, K("파일에 저장된 원래 상태로 되돌리기 (Shift+,)"), s.layersModified});
+
+    const wxString soloHint = Text::displayChord(K("⌥+클릭")) + K(": 단독 보기");
+    for (size_t i = 0; i < s.layerRows.size(); ++i) {
+        const LayerRow &row = s.layerRows[i];
+        const int y = layerList_.y + int(i) * rowH - layerScroll_;
+        if (y + rowH <= layerList_.y || y >= layerList_.GetBottom()) continue;
+        const wxRect fullRow = wxRect(layerList_.x, y, layerList_.width, rowH).Intersect(layerList_);
+        const wxRect eyeRect = wxRect(layerList_.x + dip_(4), y, dip_(24), rowH).Intersect(layerList_);
+        const wxString eyeTip = (row.tip.empty() ? row.name : row.tip) + "\n" + K("클릭: 표시 전환 · ") + soloHint;
+        layerHits_.push_back({LayerRole::eye, row.index, int(i), eyeRect, eyeTip, true});
+        if (row.isGroup) {
+            const int indentX = layerList_.x + dip_(28) + std::min(row.depth, 6) * dip_(13);
+            const wxRect foldRect = wxRect(indentX, y, dip_(16), rowH).Intersect(layerList_);
+            layerHits_.push_back({LayerRole::fold, row.index, int(i), foldRect, row.open ? K("그룹 접기") : K("그룹 펼치기"), true});
+        }
+        layerHits_.push_back({LayerRole::row, row.index, int(i), fullRow, row.tip, true});
+    }
 }
 
 void Overlay::trackEdges(const wxPoint &point) {
@@ -330,16 +478,25 @@ const Overlay::Control *Overlay::at(const wxPoint &point) const {
     return nullptr;
 }
 
+const Overlay::LayerHit *Overlay::layerHitAt(const wxPoint &point) const {
+    for (const LayerHit &h : layerHits_)
+        if (h.rect.Contains(point)) return &h;
+    return nullptr;
+}
+
 bool Overlay::covers(const wxPoint &point) const {
-    if (at(point)) return true;
+    if (at(point) || layerHitAt(point)) return true;
     if ((topPinned || atTop_) && strip_.Contains(point)) return true;
     if ((barPinned || atBottom_) && bar_.Contains(point)) return true;
     if (showInfo && last_.count > 0 && infoPanel_.Contains(point)) return true;
+    if (showLayers && last_.hasLayers && !layerPanel_.IsEmpty() && layerPanel_.Contains(point)) return true;
+    if (last_.hasLayers && last_.layersModified && !layerChip_.IsEmpty() && layerChip_.Contains(point)) return true;
     if (showZoom && zoomBox_.Contains(point)) return true;
     return false;
 }
 
 wxString Overlay::tooltip(const wxPoint &point) const {
+    if (const LayerHit *h = layerHitAt(point)) return h->tip;
     const Control *c = at(point);
     return c ? c->tip : wxString();
 }
@@ -370,7 +527,36 @@ void Overlay::slide(const Control &control, const wxPoint &point) {
     }
 }
 
-bool Overlay::mouseDown(const wxPoint &point) {
+bool Overlay::mouseDown(const wxPoint &point, bool alt) {
+    if (state && (showLayers || last_.layersModified)) {
+        last_ = state();
+        updateLayerGeometry(last_);
+    }
+    if (const LayerHit *h = layerHitAt(point)) {
+        if (h->role == LayerRole::eye) {
+            if (alt) {
+                if (toggleLayer) toggleLayer(h->layerIndex, true);
+            } else {
+                const bool currentlyVisible = h->rowPos >= 0 && size_t(h->rowPos) < last_.layerRows.size() ? last_.layerRows[size_t(h->rowPos)].visible : true;
+                draggingEye_ = true;
+                eyeDragTarget_ = !currentlyVisible;
+                lastEyeDragLayer_ = h->layerIndex;
+                if (setLayerVisible) setLayerVisible(h->layerIndex, eyeDragTarget_);
+                else if (toggleLayer) toggleLayer(h->layerIndex, false);
+            }
+            if (refresh) refresh();
+            return true;
+        }
+        if (h->role == LayerRole::fold || h->role == LayerRole::reset || h->role == LayerRole::sync || h->role == LayerRole::chipReset) {
+            if (h->enabled) {
+                pressedLayerHit_ = *h;
+                if (refresh) refresh();
+            }
+            return true;
+        }
+        return true;
+    }
+
     Control *c = at(point);
     if (!c) {
         if (borderHidden && (((topPinned || atTop_) && strip_.Contains(point)) || ((barPinned || atBottom_) && bar_.Contains(point)))) {
@@ -387,6 +573,33 @@ bool Overlay::mouseDown(const wxPoint &point) {
 }
 
 bool Overlay::mouseUp(const wxPoint &point) {
+    if (draggingEye_) {
+        draggingEye_ = false;
+        lastEyeDragLayer_ = -1;
+        return true;
+    }
+    if (pressedLayerHit_) {
+        const LayerHit pressed = *pressedLayerHit_;
+        pressedLayerHit_.reset();
+        if (refresh) refresh();
+        if (!pressed.rect.Contains(point)) return true;
+        switch (pressed.role) {
+        case LayerRole::fold:
+            if (toggleLayerGroup) toggleLayerGroup(pressed.layerIndex);
+            break;
+        case LayerRole::reset:
+        case LayerRole::chipReset:
+            if (resetLayers) resetLayers();
+            break;
+        case LayerRole::sync:
+            if (toggleLayerSync) toggleLayerSync();
+            break;
+        default:
+            break;
+        }
+        return true;
+    }
+
     if (pressed_ < 0) return covers(point);
     const Control pressed = controls_[size_t(pressed_)];
     pressed_ = -1;
@@ -398,6 +611,9 @@ bool Overlay::mouseUp(const wxPoint &point) {
         break;
     case Kind::info:
         if (perform) perform(Action::info);
+        break;
+    case Kind::layers:
+        if (perform) perform(Action::layerPanel);
         break;
     case Kind::topPin:
         if (perform) perform(Action::top);
@@ -414,21 +630,48 @@ bool Overlay::mouseUp(const wxPoint &point) {
 
 bool Overlay::mouseMove(const wxPoint &point, bool dragging) {
     trackEdges(point);
+    if (dragging && draggingEye_) {
+        // Dragging vertically through the eye column paints multiple layers on or off smoothly.
+        if (!layerList_.IsEmpty() && point.x >= layerPanel_.x && point.x <= layerPanel_.x + dip_(40) && point.y >= layerList_.y &&
+            point.y < layerList_.GetBottom()) {
+            const int rowH = dip_(26);
+            const int rowPos = (point.y - layerList_.y + layerScroll_) / rowH;
+            if (rowPos >= 0 && size_t(rowPos) < last_.layerRows.size()) {
+                const int layerIdx = last_.layerRows[size_t(rowPos)].index;
+                if (layerIdx != lastEyeDragLayer_) {
+                    lastEyeDragLayer_ = layerIdx;
+                    if (setLayerVisible) setLayerVisible(layerIdx, eyeDragTarget_);
+                }
+            }
+        }
+        return true;
+    }
     if (dragging && pressed_ >= 0) {
         const Control &c = controls_[size_t(pressed_)];
         if (c.kind == Kind::slider || c.kind == Kind::zoomSlider) slide(c, point);
         return true;
     }
-    Control *c = at(point);
+    const LayerHit *lh = layerHitAt(point);
+    const int hoveredLayer = lh ? int(lh - layerHits_.data()) : -1;
+    Control *c = lh ? nullptr : at(point);
     const int hovered = c ? int(c - controls_.data()) : -1;
-    if (hovered != hovered_) {
+    if (hovered != hovered_ || hoveredLayer != hoveredLayerHit_) {
         hovered_ = hovered;
+        hoveredLayerHit_ = hoveredLayer;
         if (refresh) refresh();
     }
-    return c != nullptr;
+    return lh != nullptr || c != nullptr;
 }
 
 bool Overlay::wheel(const wxPoint &point, double lines) {
+    if (showLayers && last_.hasLayers && !layerPanel_.IsEmpty() && layerPanel_.Contains(point)) {
+        if (layerMaxScroll_ > 0 && lines != 0) {
+            layerScroll_ = std::clamp(layerScroll_ - int(std::lround(lines * dip_(26))), 0, layerMaxScroll_);
+            updateLayerGeometry(last_);
+            if (refresh) refresh();
+        }
+        return true;
+    }
     if (!(showInfo && last_.count > 0 && infoPanel_.Contains(point))) return false;
     infoScroll_ = std::max(0, infoScroll_ - int(lines * 3));
     if (refresh) refresh();
@@ -437,15 +680,18 @@ bool Overlay::wheel(const wxPoint &point, double lines) {
 
 void Overlay::mouseLeft() {
     hovered_ = -1;
+    hoveredLayerHit_ = -1;
     trackEdges(wxPoint(-1, -1));
 }
 
 void Overlay::drawButton(wxGraphicsContext &gc, const Control &c, bool toolbar) {
     const size_t index = size_t(&c - controls_.data());
     const bool hover = int(index) == hovered_, pressed = int(index) == pressed_;
+    const bool activeToggle = (c.kind == Kind::layers && showLayers) || (c.kind == Kind::info && showInfo);
     const double alpha = c.enabled ? 1.0 : 0.42;
     if (toolbar) {
-        if (hover || pressed) roundedRect(gc, c.rect, dip_(4), grayAlpha(0.12, pressed ? 0.3 : 0.18));
+        if (hover || pressed || activeToggle)
+            roundedRect(gc, c.rect, dip_(4), grayAlpha(0.12, pressed ? 0.3 : hover ? 0.22 : 0.14));
     } else {
         roundedRect(gc, c.rect, std::min(dip_(14), c.rect.height / 2), wxColour(255, 255, 255, int(255 * (pressed ? 0.3 : hover ? 0.22 : 0.10))));
     }
@@ -455,12 +701,13 @@ void Overlay::drawButton(wxGraphicsContext &gc, const Control &c, bool toolbar) 
     if (c.kind == Kind::playback) glyph = c.id == int(Action::animPlay) ? (last_.playing ? pauseGlyph : playGlyph) : glyphFor(Action(c.id));
     if (c.kind == Kind::topPin) glyph = topPinned ? pinOn : pinOff;
     if (c.kind == Kind::info) glyph = info;
+    if (c.kind == Kind::layers) glyph = layersGlyph;
     const double size = toolbar ? dip_(13) : dip_(15);
     double textLeft = 0;
     if (glyph) {
         wxRect2DDouble g;
         if (toolbar && !c.label.empty()) {
-            g = wxRect2DDouble(c.rect.x + dip_(8), c.rect.y + (c.rect.height - size) / 2, size, size);
+            g = wxRect2DDouble(c.rect.x + dip_(7), c.rect.y + (c.rect.height - size) / 2, size, size);
             textLeft = g.GetRight() + dip_(4);
         } else {
             g = wxRect2DDouble(c.rect.x + (c.rect.width - size) / 2, c.rect.y + (c.rect.height - size) / 2, size, size);
@@ -488,6 +735,175 @@ void Overlay::drawSlider(wxGraphicsContext &gc, const wxRect &track, double frac
     gc.DrawEllipse(track.x + track.width * fraction - knob / 2, y - knob / 2, knob, knob);
 }
 
+void Overlay::paintLayerPanel(wxGraphicsContext &gc, const State &s) {
+    if (layerPanel_.IsEmpty()) return;
+    roundedRect(gc, layerPanel_, dip_(8), grayAlpha(0.11, 0.93), wxColour(255, 255, 255, 32));
+
+    // Header.
+    const int headerH = dip_(30);
+    gc.SetFont(uiFont(dip_(11), wxFONTWEIGHT_SEMIBOLD), grayAlpha(0.92, 1));
+    const wxString headerText = wxString::Format(K("레이어 %d/%d"), s.layersVisible, s.layersTotal);
+    double tw = 0, th = 0;
+    gc.GetTextExtent(headerText, &tw, &th);
+    gc.DrawText(headerText, layerPanel_.x + dip_(10), layerPanel_.y + (headerH - th) / 2);
+
+    auto isHitState = [&](LayerRole role, int idx, bool &hover, bool &pressed) {
+        hover = hoveredLayerHit_ >= 0 && size_t(hoveredLayerHit_) < layerHits_.size() && layerHits_[size_t(hoveredLayerHit_)].role == role &&
+                layerHits_[size_t(hoveredLayerHit_)].layerIndex == idx;
+        pressed = pressedLayerHit_ && pressedLayerHit_->role == role && pressedLayerHit_->layerIndex == idx;
+    };
+
+    // Reset button ("원래대로").
+    {
+        bool hover = false, pressed = false;
+        isHitState(LayerRole::reset, -1, hover, pressed);
+        const wxColour bg = s.layersModified ? wxColour(255, 255, 255, pressed ? 75 : hover ? 56 : 32) : wxColour(255, 255, 255, 10);
+        roundedRect(gc, layerResetRect_, dip_(4), bg);
+        const wxColour fg = s.layersModified ? *wxWHITE : wxColour(255, 255, 255, 90);
+        gc.SetFont(uiFont(dip_(11), wxFONTWEIGHT_MEDIUM), fg);
+        const wxString label = K("원래대로");
+        gc.GetTextExtent(label, &tw, &th);
+        gc.DrawText(label, layerResetRect_.x + (layerResetRect_.width - tw) / 2, layerResetRect_.y + (layerResetRect_.height - th) / 2);
+    }
+
+    // Cross-file sync toggle button ("⇆").
+    {
+        bool hover = false, pressed = false;
+        isHitState(LayerRole::sync, -1, hover, pressed);
+        const wxColour bg = s.layerSync ? wxColour(82, 165, 255, pressed ? 190 : hover ? 160 : 125)
+                                        : wxColour(255, 255, 255, pressed ? 75 : hover ? 50 : 20);
+        roundedRect(gc, layerSyncRect_, dip_(4), bg);
+        const double iconSize = dip_(13);
+        const wxRect2DDouble r(layerSyncRect_.x + (layerSyncRect_.width - iconSize) / 2,
+                               layerSyncRect_.y + (layerSyncRect_.height - iconSize) / 2, iconSize, iconSize);
+        syncGlyph(gc, r, s.layerSync ? *wxWHITE : wxColour(255, 255, 255, 200));
+    }
+
+    // Header separator.
+    gc.SetPen(gc.CreatePen(wxGraphicsPenInfo(wxColour(255, 255, 255, 28)).Width(1)));
+    gc.StrokeLine(layerPanel_.x + 1, layerPanel_.y + headerH, layerPanel_.GetRight() - 1, layerPanel_.y + headerH);
+
+    // Rows (clipped inside layerList_).
+    gc.PushState();
+    gc.Clip(layerList_.x, layerList_.y, layerList_.width, layerList_.height);
+    const int rowH = dip_(26);
+    const int scrollbarPad = layerMaxScroll_ > 0 ? dip_(9) : dip_(6);
+    if (s.layerRows.empty()) {
+        gc.SetFont(uiFont(dip_(11)), grayAlpha(0.7, 1));
+        const wxString loading = K("레이어 불러오는 중…");
+        gc.GetTextExtent(loading, &tw, &th);
+        gc.DrawText(loading, layerList_.x + (layerList_.width - tw) / 2.0, layerList_.y + (rowH - th) / 2.0);
+    }
+    for (size_t i = 0; i < s.layerRows.size(); ++i) {
+        const LayerRow &row = s.layerRows[i];
+        const int y = layerList_.y + int(i) * rowH - layerScroll_;
+        if (y + rowH <= layerList_.y || y >= layerList_.GetBottom()) continue;
+
+        const bool rowHovered = hoveredLayerHit_ >= 0 && size_t(hoveredLayerHit_) < layerHits_.size() &&
+                                layerHits_[size_t(hoveredLayerHit_)].layerIndex == row.index;
+        if (rowHovered) roundedRect(gc, wxRect(layerList_.x + dip_(3), y + dip_(1), layerList_.width - dip_(6), rowH - dip_(2)), dip_(4), wxColour(255, 255, 255, 22));
+
+        // Eye icon.
+        const double eyeSize = dip_(13);
+        const wxRect2DDouble eyeR(layerList_.x + dip_(9), y + (rowH - eyeSize) / 2.0, eyeSize, eyeSize);
+        eyeGlyph(gc, eyeR, *wxWHITE, row.visible, !row.effectiveVisible);
+
+        // Indentation, disclosure triangle or clipping arrow.
+        double x = layerList_.x + dip_(28) + std::min(row.depth, 6) * dip_(13);
+        const wxColour textColor = row.effectiveVisible ? (row.isAdjustment ? wxColour(210, 210, 210, 225) : *wxWHITE)
+                                                        : wxColour(255, 255, 255, 110);
+        if (row.isGroup) {
+            const double tri = dip_(10);
+            triangleGlyph(gc, wxRect2DDouble(x + dip_(2), y + (rowH - tri) / 2.0, tri, tri), textColor, row.open);
+            x += dip_(16);
+        } else if (row.clipped) {
+            const double arr = dip_(11);
+            clipArrowGlyph(gc, wxRect2DDouble(x, y + (rowH - arr) / 2.0, arr, arr), wxColour(textColor.Red(), textColor.Green(), textColor.Blue(), int(textColor.Alpha() * 0.7)));
+            x += dip_(14);
+        }
+
+        // Right-aligned badges (`!`, `fx`, blend/opacity meta).
+        double right = layerList_.GetRight() - scrollbarPad;
+        const wxColour warnColor = row.effectiveVisible ? wxColour(255, 200, 88) : wxColour(255, 200, 88, 120);
+        if (row.unsupported) {
+            const int bw = dip_(15), bh = dip_(15);
+            const wxRect badge(int(right) - bw, y + (rowH - bh) / 2, bw, bh);
+            roundedRect(gc, badge, dip_(3), wxColour(255, 190, 64, row.effectiveVisible ? 42 : 20));
+            gc.SetFont(uiFont(dip_(10), wxFONTWEIGHT_BOLD), warnColor);
+            gc.GetTextExtent("!", &tw, &th);
+            gc.DrawText("!", badge.x + (badge.width - tw) / 2, badge.y + (badge.height - th) / 2);
+            right = badge.x - dip_(4);
+        }
+        if (row.effects) {
+            const int bw = dip_(19), bh = dip_(15);
+            const wxRect badge(int(right) - bw, y + (rowH - bh) / 2, bw, bh);
+            roundedRect(gc, badge, dip_(3), wxColour(255, 190, 64, row.effectiveVisible ? 38 : 18));
+            gc.SetFont(uiFont(dip_(10), wxFONTWEIGHT_MEDIUM), warnColor);
+            gc.GetTextExtent("fx", &tw, &th);
+            gc.DrawText("fx", badge.x + (badge.width - tw) / 2, badge.y + (badge.height - th) / 2);
+            right = badge.x - dip_(4);
+        }
+        if (!row.meta.empty()) {
+            gc.SetFont(uiFont(dip_(10)), wxColour(255, 255, 255, row.effectiveVisible ? 155 : 85));
+            gc.GetTextExtent(row.meta, &tw, &th);
+            if (right - tw > x + dip_(40)) {
+                gc.DrawText(row.meta, right - tw, y + (rowH - th) / 2.0);
+                right -= tw + dip_(6);
+            }
+        }
+
+        // Layer name.
+        gc.SetFont(uiFont(dip_(12), row.isGroup ? wxFONTWEIGHT_MEDIUM : wxFONTWEIGHT_NORMAL), textColor);
+        const wxString displayName = elideText(gc, row.name.empty() ? K("(이름 없음)") : row.name, std::max(0.0, right - x));
+        gc.GetTextExtent(displayName, &tw, &th);
+        gc.DrawText(displayName, x, y + (rowH - th) / 2.0);
+    }
+
+    // Thin scrollbar indicator.
+    if (layerMaxScroll_ > 0) {
+        const double contentH = double(s.layerRows.size()) * rowH;
+        const double trackH = layerList_.height - dip_(4);
+        const double thumbH = std::max(double(dip_(20)), trackH * layerList_.height / contentH);
+        const double thumbY = layerList_.y + dip_(2) + (layerScroll_ / double(layerMaxScroll_)) * (trackH - thumbH);
+        gc.SetPen(*wxTRANSPARENT_PEN);
+        gc.SetBrush(wxBrush(wxColour(255, 255, 255, 85)));
+        gc.DrawRoundedRectangle(layerList_.GetRight() - dip_(5), thumbY, dip_(3), thumbH, dip_(3) / 2.0);
+    }
+    gc.PopState();
+}
+
+void Overlay::paintLayerChip(wxGraphicsContext &gc, const State &s) {
+    if (layerChip_.IsEmpty()) return;
+    roundedRect(gc, layerChip_, dip_(16), grayAlpha(0.15, 0.95), wxColour(255, 255, 255, 36));
+    const wxString mainText = wxString::Format(K("레이어 %d/%d 표시"), s.layersVisible, s.layersTotal);
+    gc.SetFont(uiFont(dip_(11), wxFONTWEIGHT_MEDIUM), *wxWHITE);
+    double tw = 0, th = 0;
+    gc.GetTextExtent(mainText, &tw, &th);
+    const double textX = layerChip_.x + dip_(13);
+    const double textY = layerChip_.y + (layerChip_.height - th) / 2.0;
+    gc.DrawText(mainText, textX, textY);
+
+    if (s.layersApproximate) {
+        const wxString sep = wxString::FromUTF8(" · ");
+        double sw = 0;
+        gc.GetTextExtent(sep, &sw, &th);
+        gc.SetFont(uiFont(dip_(11), wxFONTWEIGHT_MEDIUM), grayAlpha(0.75, 1));
+        gc.DrawText(sep, textX + tw, textY);
+        gc.SetFont(uiFont(dip_(11), wxFONTWEIGHT_SEMIBOLD), wxColour(255, 200, 88));
+        gc.DrawText(K("근사치"), textX + tw + sw, textY);
+    }
+
+    const bool hover = hoveredLayerHit_ >= 0 && size_t(hoveredLayerHit_) < layerHits_.size() &&
+                       layerHits_[size_t(hoveredLayerHit_)].role == LayerRole::chipReset;
+    const bool pressed = pressedLayerHit_ && pressedLayerHit_->role == LayerRole::chipReset;
+    roundedRect(gc, layerChipResetRect_, dip_(12), wxColour(255, 255, 255, pressed ? 85 : hover ? 64 : 38));
+    gc.SetFont(uiFont(dip_(11), wxFONTWEIGHT_MEDIUM), *wxWHITE);
+    const wxString label = K("원래대로");
+    gc.GetTextExtent(label, &tw, &th);
+    gc.DrawText(label, layerChipResetRect_.x + (layerChipResetRect_.width - tw) / 2.0,
+                layerChipResetRect_.y + (layerChipResetRect_.height - th) / 2.0);
+}
+
 void Overlay::paint(wxGraphicsContext &gc, const State &s) {
     last_ = s;
     const bool loaded = s.count > 0;
@@ -504,12 +920,15 @@ void Overlay::paint(wxGraphicsContext &gc, const State &s) {
             c.enabled = s.count > 1;
         } else if (c.kind == Kind::info) {
             c.visible = loaded && (topPinned || atTop_);
+        } else if (c.kind == Kind::layers) {
+            c.visible = loaded && s.hasLayers && (topPinned || atTop_);
         } else if (c.kind == Kind::openFile) {
             c.visible = !loaded && !s.busy;
         } else if (c.kind == Kind::zoomSlider) {
             c.visible = showZoom;
         }
     }
+    updateLayerGeometry(s, &gc);
 
     // Empty state.
     if (!loaded && !s.busy) {
@@ -545,6 +964,7 @@ void Overlay::paint(wxGraphicsContext &gc, const State &s) {
     const bool stripShown = topPinned || atTop_;
     if (showInfo && loaded) {
         roundedRect(gc, infoPanel_, 0, wxColour(20, 20, 20, 220));
+        gc.PushState();
         gc.Clip(infoPanel_.x, infoPanel_.y, infoPanel_.width, infoPanel_.height);
         gc.SetFont(uiFont(dip_(12), wxFONTWEIGHT_NORMAL, true), *wxWHITE);
         double y = infoPanel_.y + dip_(5) - infoScroll_ * dip_(16);
@@ -555,7 +975,7 @@ void Overlay::paint(wxGraphicsContext &gc, const State &s) {
             if (y + dip_(16) > infoPanel_.y) gc.DrawText(lineText, infoPanel_.x + dip_(8), y);
             y += dip_(16);
         }
-        gc.ResetClip();
+        gc.PopState();
     }
 
     // The zoom box.
@@ -567,17 +987,23 @@ void Overlay::paint(wxGraphicsContext &gc, const State &s) {
         gc.DrawText(wxString::Format("%d%%", int(std::lround(s.zoom * 100))), zoomBox_.x + dip_(165), zoomBox_.y + dip_(10));
     }
 
+    // PSD layer panel.
+    if (loaded && s.hasLayers && showLayers) paintLayerPanel(gc, s);
+
     // The menu strip.
     if (stripShown) {
         gc.SetPen(*wxTRANSPARENT_PEN);
         gc.SetBrush(wxBrush(grayAlpha(0.89, 1)));
         gc.DrawRectangle(strip_.x, strip_.y, strip_.width, strip_.height);
         for (const Control &c : controls_)
-            if (c.visible && (c.kind == Kind::menu || c.kind == Kind::info || c.kind == Kind::topPin)) drawButton(gc, c, true);
+            if (c.visible && (c.kind == Kind::menu || c.kind == Kind::info || c.kind == Kind::layers || c.kind == Kind::topPin)) drawButton(gc, c, true);
     }
 
-    // The control bar and animation controls.
+    // The control bar and animation / layer controls.
     const bool barShown = barPinned || atBottom_;
+    const bool chipShown = loaded && s.hasLayers && s.layersModified && !layerChip_.IsEmpty();
+    if (chipShown) paintLayerChip(gc, s);
+
     if (barShown) {
         if (s.frames > 1 && size_.y >= dip_(190)) {
             roundedRect(gc, frameBar_, dip_(16), grayAlpha(0.16, 0.95));
@@ -611,7 +1037,7 @@ void Overlay::paint(wxGraphicsContext &gc, const State &s) {
         gc.SetFont(uiFont(dip_(12)), *wxWHITE);
         double tw, th;
         gc.GetTextExtent(s.status, &tw, &th);
-        const int y = size_.y - (barShown ? (s.frames > 1 ? dip_(128) : dip_(89)) : dip_(32));
+        const int y = size_.y - (barShown ? ((s.frames > 1 || chipShown) ? dip_(128) : dip_(89)) : (chipShown ? dip_(80) : dip_(32)));
         statusBox_ = wxRect(dip_(12), y, std::min(size_.x - dip_(24), int(tw) + dip_(14)), dip_(22));
         roundedRect(gc, statusBox_, 0, grayAlpha(0.09, 0.8));
         gc.DrawText(s.status, statusBox_.x + dip_(7), statusBox_.y + (statusBox_.height - th) / 2);
